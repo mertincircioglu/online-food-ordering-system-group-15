@@ -1,15 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
-    <linearGradient id="biteflow-tile" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f97316"/>
-      <stop offset="55%" stop-color="#ea580c"/>
-      <stop offset="100%" stop-color="#c2410c"/>
+    <linearGradient id="biteflow-cloche-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#biteflow-tile)"/>
-  <g transform="translate(14, 14) scale(1.5)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/>
-    <path d="M7 2v20"/>
-    <path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#biteflow-cloche-bg)"/>
+  <g transform="rotate(-8 35 34)">
+    <circle cx="34" cy="19.5" r="3" fill="#ffffff"/>
+    <path d="M18 39 A16 16 0 0 1 50 39 Z" fill="#ffffff"/>
+    <rect x="14" y="40.5" width="40" height="4" rx="2" fill="#ffffff"/>
   </g>
+  <rect x="11" y="26.5" width="12" height="3.2" rx="1.6" fill="#ffffff"/>
+  <rect x="8.5" y="33" width="14.5" height="3.2" rx="1.6" fill="#ffffff"/>
 </svg>

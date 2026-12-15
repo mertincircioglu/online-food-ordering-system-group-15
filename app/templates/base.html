@@ -5,10 +5,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}Bite Flow{% endblock %}</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=1" />
-  <link rel="shortcut icon" href="/favicon.ico?v=1" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=1" />
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon-64.png?v=2" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=2" />
+  <link rel="shortcut icon" href="/favicon.ico?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=2" />
   <script>
     (function() {
       try {
@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=10" />
+  <link rel="stylesheet" href="/static/css/style.css?v=11" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -29,7 +29,7 @@
   <header class="navbar">
     <div class="navbar-inner">
       <a href="/" class="brand">
-        <span class="brand-mark">{{ icon('utensils', 20) }}</span>
+        <span class="brand-mark"><img src="/static/images/brand-cloche.png?v=2" alt="" class="brand-mark-img" width="38" height="38" /></span>
         <span>BiteFlow</span>
       </a>
 
@@ -154,7 +154,7 @@
 
   <footer class="footer">
     <div class="footer-inner">
-      <span><strong>BiteFlow</strong> — Online Food Ordering System · CMPE341 Database Design &amp; Management (Group 15)</span>
+      <span><img src="/static/images/brand-cloche.png?v=2" alt="" class="footer-brand-icon" width="20" height="20" /><strong>BiteFlow</strong> — Online Food Ordering System · CMPE341 Database Design &amp; Management (Group 15)</span>
       <span>15 Normalized PostgreSQL Tables · FastAPI · Docker</span>
     </div>
   </footer>
