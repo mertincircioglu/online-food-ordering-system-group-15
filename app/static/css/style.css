@@ -1002,7 +1002,15 @@ html[data-theme="dark"] .danger-box {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
   background: var(--surface-alt);
+}
+
+.stat-tile code {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ================= Forms ================= */
