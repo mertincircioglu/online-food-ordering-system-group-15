@@ -1,3 +1,6 @@
+import hashlib
+import hmac
+
 import bcrypt
 from fastapi import Request
 from db import fetch_one
@@ -18,6 +21,10 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         )
     except Exception:
         return False
+
+
+def password_signature(password_hash: str) -> str:
+    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:16]
 
 
 def invalidate_current_user(request: Request) -> None:
@@ -44,6 +51,7 @@ def get_current_user(request: Request):
             m.last_name,
             m.phone_number,
             m.is_banned,
+            m.password_hash,
             a.admin_id,
             rm.manager_id,
             rm.restaurant_id AS managed_restaurant_id,
@@ -72,6 +80,12 @@ def get_current_user(request: Request):
         request.session.clear()
         request.state._current_user = None
         return None
+    pwd_sig = request.session.get("pwd_sig")
+    if pwd_sig is not None and not hmac.compare_digest(str(pwd_sig), password_signature(row["password_hash"])):
+        request.session.clear()
+        request.state._current_user = None
+        return None
+    row.pop("password_hash", None)
     parts = [row["first_name"], row["middle_name"], row["last_name"]]
     row["full_name"] = " ".join(p for p in parts if p)
     request.state._current_user = row

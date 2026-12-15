@@ -1,34 +1,77 @@
+import io
+import ipaddress
+import logging
 import math
 import os
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from PIL import Image, ImageOps, UnidentifiedImageError
 from psycopg2 import errors as pg_errors
 from starlette.middleware.sessions import SessionMiddleware
 
-from auth import flash, get_current_user, hash_password, invalidate_current_user, pop_flashes, verify_password
+from auth import (
+    flash,
+    get_current_user,
+    hash_password,
+    invalidate_current_user,
+    password_signature,
+    pop_flashes,
+    verify_password,
+)
 from db import clear_sql_log, execute_query, fetch_all, fetch_one, get_db, get_sql_log, start_sql_log
 
-app = FastAPI(title="BiteFlow - Online Food Ordering System (Group 15)")
+logger = logging.getLogger("biteflow")
 
-# Bounded cache carrying executed POST SQL across 303 redirects (avoids bloating session cookie)
-_redirect_sql_cache: dict[str, tuple[float, str, str, list]] = {}
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "false").lower() == "true"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+_DEFAULT_SECRET_KEY = "biteflow-cmpe341-group15-secret-key-2026"
+_SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_SECRET_KEY)
+if _SECRET_KEY == _DEFAULT_SECRET_KEY:
+    logger.warning("BiteFlow is using the default SECRET_KEY fallback; set a random SECRET_KEY in production.")
+
+app = FastAPI(
+    title="BiteFlow - Online Food Ordering System (Group 15)",
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
+
+# Thread-safe, owner-bound bounded cache carrying executed POST SQL across 303 redirects
+_redirect_sql_cache: dict[str, tuple[float, Optional[int], str, str, list]] = {}
+_sql_cache_lock = threading.Lock()
 _SQL_CACHE_TTL_SECONDS = 120
 _SQL_CACHE_MAX_ENTRIES = 200
+_MAX_REQUEST_BODY_BYTES = 6 * 1024 * 1024
+_SENSITIVE_SQL_PATHS = {"/login", "/register", "/profile/password"}
+
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "script-src 'self' 'unsafe-inline'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'"
+)
 
 
-def _prune_sql_cache():
+def _prune_sql_cache_locked():
     now = time.time()
-    expired = [k for k, (ts, _, _, _) in _redirect_sql_cache.items() if now - ts > _SQL_CACHE_TTL_SECONDS]
+    expired = [k for k, (ts, _, _, _, _) in list(_redirect_sql_cache.items()) if now - ts > _SQL_CACHE_TTL_SECONDS]
     for k in expired:
         _redirect_sql_cache.pop(k, None)
     while len(_redirect_sql_cache) > _SQL_CACHE_MAX_ENTRIES:
@@ -36,15 +79,54 @@ def _prune_sql_cache():
         _redirect_sql_cache.pop(oldest_key, None)
 
 
+def _is_same_origin_post(request: Request) -> bool:
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site != "same-origin":
+        return False
+
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    expected_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.netloc
+        or ""
+    ).split(",")[0].strip().lower()
+
+    source_url = origin or referer
+    if source_url:
+        parsed_host = (urlparse(source_url).netloc or "").strip().lower()
+        return bool(parsed_host and expected_host and parsed_host == expected_host)
+
+    # Reject browser-cookie-bearing POST requests missing all origin/fetch metadata
+    if "session" in request.cookies and not sec_fetch_site:
+        return False
+    return True
+
+
 @app.middleware("http")
 async def sql_logging_and_security_middleware(request: Request, call_next):
-    queries = start_sql_log()
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        cl_raw = request.headers.get("content-length")
+        if cl_raw:
+            try:
+                if int(cl_raw) > _MAX_REQUEST_BODY_BYTES:
+                    return HTMLResponse("Payload too large.", status_code=413)
+            except ValueError:
+                return HTMLResponse("Invalid Content-Length header.", status_code=400)
+        if not _is_same_origin_post(request):
+            return HTMLResponse("Cross-site request blocked.", status_code=403)
+
+    suppress_sql = request.url.path in _SENSITIVE_SQL_PATHS
+    queries = [] if suppress_sql else start_sql_log()
     try:
         response = await call_next(request)
-        if request.method == "POST" and response.status_code in (301, 302, 303, 307) and queries:
-            _prune_sql_cache()
+        if not suppress_sql and request.method == "POST" and response.status_code in (301, 302, 303, 307) and queries:
             token = secrets.token_urlsafe(12)
-            _redirect_sql_cache[token] = (time.time(), request.method, request.url.path, list(queries))
+            owner_id = request.session.get("member_id")
+            with _sql_cache_lock:
+                _prune_sql_cache_locked()
+                _redirect_sql_cache[token] = (time.time(), owner_id, request.method, request.url.path, list(queries))
             request.session["_last_sql_token"] = token
     finally:
         clear_sql_log()
@@ -53,45 +135,85 @@ async def sql_logging_and_security_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Content-Security-Policy"] = _CSP_HEADER
+    if COOKIE_SECURE:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
 # Registered AFTER @app.middleware("http") so SessionMiddleware runs outermost and request.session is active inside it.
 app.add_middleware(
     SessionMiddleware,
-    secret_key=os.getenv("SECRET_KEY", "biteflow-cmpe341-group15-secret-key-2026"),
+    secret_key=_SECRET_KEY,
     same_site="lax",
-    https_only=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+    https_only=COOKIE_SECURE,
     max_age=60 * 60 * 12,
 )
 
 
-# Simple in-memory login rate limiter (brute-force protection)
+# Thread-safe, bounded in-memory rate limiter (brute-force protection)
 LOGIN_WINDOW_SECONDS = 300
+AUTH_WINDOW_SECONDS = 600
 MAX_LOGIN_ATTEMPTS = 10
-_failed_logins = defaultdict(list)
+MAX_RATE_KEYS = 5000
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+_rate_lock = threading.Lock()
+_DUMMY_BCRYPT_HASH = hash_password("biteflow-timing-equalizer-2026")
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    client_host = request.client.host if request.client else "unknown"
+    try:
+        ip_obj = ipaddress.ip_address(client_host)
+        is_trusted_proxy = ip_obj.is_private or ip_obj.is_loopback
+    except ValueError:
+        is_trusted_proxy = False
+
+    if is_trusted_proxy:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if parts:
+                return parts[-1]
+    return client_host
 
 
-def _is_login_rate_limited(ip: str) -> bool:
+def _prune_rate_locked(now: float, window_seconds: int):
+    for key in list(_rate_buckets.keys()):
+        recent = [ts for ts in _rate_buckets[key] if now - ts < window_seconds]
+        if recent:
+            _rate_buckets[key] = recent
+        else:
+            _rate_buckets.pop(key, None)
+    while len(_rate_buckets) > MAX_RATE_KEYS:
+        oldest = next(iter(_rate_buckets))
+        _rate_buckets.pop(oldest, None)
+
+
+def _is_rate_limited(bucket_key: str, window_seconds: int = LOGIN_WINDOW_SECONDS, limit: int = MAX_LOGIN_ATTEMPTS) -> bool:
     now = time.time()
-    recent = [ts for ts in _failed_logins[ip] if now - ts < LOGIN_WINDOW_SECONDS]
-    _failed_logins[ip] = recent
-    return len(recent) >= MAX_LOGIN_ATTEMPTS
+    with _rate_lock:
+        recent = [ts for ts in _rate_buckets.get(bucket_key, []) if now - ts < window_seconds]
+        if recent:
+            _rate_buckets[bucket_key] = recent
+        else:
+            _rate_buckets.pop(bucket_key, None)
+        return len(recent) >= limit
 
 
-def _record_failed_login(ip: str):
-    _failed_logins[ip].append(time.time())
+def _record_rate_hit(bucket_key: str, window_seconds: int = LOGIN_WINDOW_SECONDS):
+    now = time.time()
+    with _rate_lock:
+        if len(_rate_buckets) >= MAX_RATE_KEYS:
+            _prune_rate_locked(now, window_seconds)
+        recent = [ts for ts in _rate_buckets.get(bucket_key, []) if now - ts < window_seconds]
+        recent.append(now)
+        _rate_buckets[bucket_key] = recent
 
 
-def _clear_failed_logins(ip: str):
-    _failed_logins.pop(ip, None)
+def _clear_rate_bucket(bucket_key: str):
+    with _rate_lock:
+        _rate_buckets.pop(bucket_key, None)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
@@ -155,24 +277,56 @@ def _clear_uploaded_banner_files(restaurant_id: int) -> None:
             p.unlink()
 
 
+Image.MAX_IMAGE_PIXELS = 25_000_000
+_MAX_IMAGE_DIMENSION = 6000
+
+
 async def save_restaurant_banner(restaurant_id: int, upload) -> Optional[str]:
     if not upload or not getattr(upload, "filename", None) or not hasattr(upload, "read"):
         return None
-    data = await upload.read()
+    chunks = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_BANNER_BYTES:
+            return "Cover image must be 5 MB or smaller."
+        chunks.append(chunk)
+    data = b"".join(chunks)
     if not data:
         return None
-    if len(data) > MAX_BANNER_BYTES:
-        return "Cover image must be 5 MB or smaller."
     ext = _detect_image_ext(data)
     if not ext:
         return "Cover image must be a valid JPG, PNG, or WEBP file."
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            w, h = img.size
+            if w <= 0 or h <= 0 or w > _MAX_IMAGE_DIMENSION or h > _MAX_IMAGE_DIMENSION:
+                return "Cover image dimensions exceed allowed limits (max 6000x6000)."
+            img = ImageOps.exif_transpose(img)
+            out_buf = io.BytesIO()
+            if ext == ".jpg":
+                img.convert("RGB").save(out_buf, format="JPEG", quality=86, optimize=True, progressive=True)
+            elif ext == ".png":
+                mode = "RGBA" if "A" in img.getbands() else "RGB"
+                img.convert(mode).save(out_buf, format="PNG", optimize=True)
+            else:
+                mode = "RGBA" if "A" in img.getbands() else "RGB"
+                img.convert(mode).save(out_buf, format="WEBP", quality=86)
+            clean_bytes = out_buf.getvalue()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError):
+        return "Cover image could not be decoded as a valid JPG, PNG, or WEBP image."
+
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     _clear_uploaded_banner_files(restaurant_id)
     tombstone = UPLOAD_DIR / f".no_photo_{restaurant_id}"
     if tombstone.exists():
         tombstone.unlink()
     target = UPLOAD_DIR / f"restaurant_{restaurant_id}{ext}"
-    target.write_bytes(data)
+    target.write_bytes(clean_bytes)
     return None
 
 
@@ -212,9 +366,15 @@ def is_valid_time(value: str) -> bool:
     return bool(TIME_RE.fullmatch(value.strip()))
 
 
+MAX_MONEY_AMOUNT = Decimal("9999999.99")
+
+
 def safe_decimal(value, default=None):
     try:
-        return Decimal(str(value).strip())
+        d = Decimal(str(value).strip())
+        if not d.is_finite():
+            return default
+        return d
     except (InvalidOperation, ValueError, TypeError):
         return default
 
@@ -243,15 +403,17 @@ def render(request: Request, template_name: str, context: dict = None, status_co
     last_action_sql = None
     token = request.session.pop("_last_sql_token", None)
     if token:
-        cached = _redirect_sql_cache.pop(token, None)
+        with _sql_cache_lock:
+            cached = _redirect_sql_cache.pop(token, None)
         if cached:
-            _, method, path, post_queries = cached
-            last_action_sql = {
-                "method": method,
-                "path": path,
-                "queries": post_queries,
-                "total_ms": round(sum(q["duration_ms"] for q in post_queries), 2),
-            }
+            _, owner_id, method, path, post_queries = cached
+            if owner_id == request.session.get("member_id"):
+                last_action_sql = {
+                    "method": method,
+                    "path": path,
+                    "queries": post_queries,
+                    "total_ms": round(sum(q["duration_ms"] for q in post_queries), 2),
+                }
 
     page_sql_queries = list(get_sql_log())
     sql_total_ms = round(sum(q["duration_ms"] for q in page_sql_queries), 2)
@@ -392,7 +554,12 @@ def login_submit(
     password: str = Form(...),
 ):
     ip = _client_ip(request)
-    if _is_login_rate_limited(ip):
+    norm_email = email.strip().lower()
+    ip_bucket = f"login:ip:{ip}"
+    email_bucket = f"login:email:{norm_email}"
+    if _is_rate_limited(ip_bucket, LOGIN_WINDOW_SECONDS) or (
+        norm_email and _is_rate_limited(email_bucket, LOGIN_WINDOW_SECONDS)
+    ):
         flash(request, "Too many failed login attempts. Please wait 5 minutes and try again.", "error")
         return RedirectResponse("/login", status_code=303)
 
@@ -411,10 +578,20 @@ def login_submit(
         LEFT JOIN customer c            ON m.member_id = c.member_id
         WHERE LOWER(m.email) = %s
         """,
-        (email.strip().lower(),),
+        (norm_email,),
     )
-    if not member or not verify_password(password, member["password_hash"]):
-        _record_failed_login(ip)
+    if not member:
+        verify_password(password, _DUMMY_BCRYPT_HASH)
+        _record_rate_hit(ip_bucket, LOGIN_WINDOW_SECONDS)
+        if norm_email:
+            _record_rate_hit(email_bucket, LOGIN_WINDOW_SECONDS)
+        flash(request, "Invalid email or password.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    if not verify_password(password, member["password_hash"]):
+        _record_rate_hit(ip_bucket, LOGIN_WINDOW_SECONDS)
+        if norm_email:
+            _record_rate_hit(email_bucket, LOGIN_WINDOW_SECONDS)
         flash(request, "Invalid email or password.", "error")
         return RedirectResponse("/login", status_code=303)
 
@@ -422,8 +599,12 @@ def login_submit(
         flash(request, "This account has been banned by an administrator.", "error")
         return RedirectResponse("/login", status_code=303)
 
-    _clear_failed_logins(ip)
+    _clear_rate_bucket(ip_bucket)
+    if norm_email:
+        _clear_rate_bucket(email_bucket)
+    request.session.clear()
     request.session["member_id"] = member["member_id"]
+    request.session["pwd_sig"] = password_signature(member["password_hash"])
     invalidate_current_user(request)
     flash(request, f"Welcome back, {member['first_name']} {member['last_name']}!", "success")
     if member["role"] == "admin":
@@ -477,6 +658,13 @@ def register_submit(
     neighborhood: str = Form(...),
     street: str = Form(...),
 ):
+    ip = _client_ip(request)
+    reg_bucket = f"register:ip:{ip}"
+    if _is_rate_limited(reg_bucket, AUTH_WINDOW_SECONDS):
+        flash(request, "Too many registration attempts. Please wait 10 minutes and try again.", "error")
+        return RedirectResponse("/register", status_code=303)
+    _record_rate_hit(reg_bucket, AUTH_WINDOW_SECONDS)
+
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
     fname = first_name.strip()
@@ -498,8 +686,8 @@ def register_submit(
     if not all([prov, dist, sub, neigh, st]):
         flash(request, "All address fields are required.", "error")
         return RedirectResponse("/register", status_code=303)
-    if len(password) < 6:
-        flash(request, "Password must be at least 6 characters long.", "error")
+    if len(password) < 6 or len(password.encode("utf-8")) > 72:
+        flash(request, "Password must be between 6 and 72 bytes long.", "error")
         return RedirectResponse("/register", status_code=303)
 
     pw_hash = hash_password(password)
@@ -550,7 +738,9 @@ def register_submit(
         flash(request, "Please check input lengths and formatting and try again.", "error")
         return RedirectResponse("/register", status_code=303)
 
+    request.session.clear()
     request.session["member_id"] = member_id
+    request.session["pwd_sig"] = password_signature(pw_hash)
     invalidate_current_user(request)
     flash(request, "Customer account created! Welcome to BiteFlow.", "success")
     return RedirectResponse("/", status_code=303)
@@ -574,6 +764,7 @@ def home(
     cuisine: Optional[str] = None,
     delivery_type: Optional[str] = None,
 ):
+    delivery_type = delivery_type if delivery_type in DELIVERY_TYPES else None
     cuisines = fetch_all("SELECT DISTINCT cuisine_type FROM restaurant_cuisine ORDER BY cuisine_type")
     query = """
         SELECT
@@ -742,7 +933,7 @@ def restaurant_detail(
 
     reviews = fetch_all(
         """
-        SELECT rev.*, m.first_name, m.last_name, m.email
+        SELECT rev.*, m.first_name, m.last_name
         FROM restaurant_review rev
         INNER JOIN customer c ON rev.customer_id = c.customer_id
         INNER JOIN member m   ON c.member_id     = m.member_id
@@ -1260,6 +1451,13 @@ def profile_update(
     if redirect:
         return redirect
 
+    ip = _client_ip(request)
+    reg_bucket = f"register:ip:{ip}"
+    if _is_rate_limited(reg_bucket, AUTH_WINDOW_SECONDS):
+        flash(request, "Too many registration attempts. Please wait 10 minutes and try again.", "error")
+        return RedirectResponse("/register", status_code=303)
+    _record_rate_hit(reg_bucket, AUTH_WINDOW_SECONDS)
+
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
     fname = first_name.strip()
@@ -1313,21 +1511,31 @@ def profile_password_update(
     if redirect:
         return redirect
 
+    pwd_bucket = f"pwd:user:{user['member_id']}"
+    if _is_rate_limited(pwd_bucket, AUTH_WINDOW_SECONDS):
+        flash(request, "Too many incorrect password attempts. Please wait 10 minutes and try again.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
     row = fetch_one("SELECT password_hash FROM member WHERE member_id = %s", (user["member_id"],))
     if not row or not verify_password(current_password, row["password_hash"]):
+        _record_rate_hit(pwd_bucket, AUTH_WINDOW_SECONDS)
         flash(request, "Current password is incorrect.", "error")
         return RedirectResponse("/profile", status_code=303)
-    if len(new_password) < 6:
-        flash(request, "New password must be at least 6 characters long.", "error")
+    if len(new_password) < 6 or len(new_password.encode("utf-8")) > 72:
+        flash(request, "New password must be between 6 and 72 bytes long.", "error")
         return RedirectResponse("/profile", status_code=303)
     if new_password != confirm_password:
         flash(request, "New passwords do not match.", "error")
         return RedirectResponse("/profile", status_code=303)
 
+    new_hash = hash_password(new_password)
     execute_query(
         "UPDATE member SET password_hash = %s WHERE member_id = %s",
-        (hash_password(new_password), user["member_id"]),
+        (new_hash, user["member_id"]),
     )
+    _clear_rate_bucket(pwd_bucket)
+    request.session["pwd_sig"] = password_signature(new_hash)
+    invalidate_current_user(request)
     flash(request, "Password updated and securely hashed with bcrypt.", "success")
     return RedirectResponse("/profile", status_code=303)
 
@@ -1343,8 +1551,8 @@ def customer_address_create(
     street: str = Form(...),
     floor: str = Form(""),
     building_no: str = Form(""),
-    latitude: Decimal = Form(Decimal("39.900000")),
-    longitude: Decimal = Form(Decimal("32.850000")),
+    latitude: str = Form("39.900000"),
+    longitude: str = Form("32.850000"),
     details: str = Form(""),
 ):
     user, blocked = require_customer(request)
@@ -1354,6 +1562,19 @@ def customer_address_create(
     prov, dist, sub, neigh, st = province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()
     if not all([prov, dist, sub, neigh, st]):
         flash(request, "Province, district, subdistrict, neighborhood, and street are required.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
+    lat_val = safe_decimal(latitude)
+    lon_val = safe_decimal(longitude)
+    if (
+        lat_val is None
+        or lon_val is None
+        or lat_val < Decimal("-90")
+        or lat_val > Decimal("90")
+        or lon_val < Decimal("-180")
+        or lon_val > Decimal("180")
+    ):
+        flash(request, "Latitude must be between -90 and 90 and longitude between -180 and 180.", "error")
         return RedirectResponse("/profile", status_code=303)
 
     with get_db() as conn:
@@ -1376,8 +1597,8 @@ def customer_address_create(
                     st,
                     floor.strip() or None,
                     building_no.strip() or None,
-                    latitude,
-                    longitude,
+                    lat_val,
+                    lon_val,
                     details.strip() or None,
                 ),
             )
@@ -1600,8 +1821,6 @@ def manager_dashboard(request: Request):
         """,
         (rid,),
     )
-    if restaurant:
-        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     reviews = fetch_all(
         """
         SELECT rev.*, m.first_name, m.last_name
@@ -1613,8 +1832,6 @@ def manager_dashboard(request: Request):
         """,
         (rid,),
     )
-    if restaurant:
-        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     return render(
         request,
         "manager/dashboard.html",
@@ -1688,8 +1905,8 @@ async def manager_restaurant_update(request: Request):
     if not is_valid_email(email):
         flash(request, "Please enter a valid restaurant email address.", "error")
         return RedirectResponse("/manager", status_code=303)
-    if min_order_amount is None or min_order_amount < 0:
-        flash(request, "Minimum order amount must be 0 or greater.", "error")
+    if min_order_amount is None or min_order_amount < 0 or min_order_amount > MAX_MONEY_AMOUNT:
+        flash(request, "Minimum order amount must be between 0 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/manager", status_code=303)
 
     cuisines = [c.strip() for c in cuisines_raw.split(",") if c.strip()]
@@ -1748,8 +1965,6 @@ def manager_products(request: Request):
         "SELECT * FROM product WHERE restaurant_id = %s ORDER BY product_id DESC",
         (rid,),
     )
-    if restaurant:
-        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     for p in products:
         p["final_price"] = effective_price(p["price"], p["discount_available"], p["discount_percentage"])
     return render(
@@ -1769,7 +1984,7 @@ def manager_product_create(
     product_name: str = Form(...),
     description: str = Form(""),
     category: str = Form(...),
-    price: Decimal = Form(...),
+    price: str = Form(...),
     discount_available: Optional[str] = Form(None),
     discount_percentage: str = Form(""),
 ):
@@ -1778,18 +1993,19 @@ def manager_product_create(
         return blocked
 
     pname = product_name.strip()
+    price_dec = safe_decimal(price)
     if not pname:
         flash(request, "Product name cannot be empty.", "error")
         return RedirectResponse("/manager/products", status_code=303)
     if category not in PRODUCT_CATEGORIES:
         flash(request, "Please select a valid category.", "error")
         return RedirectResponse("/manager/products", status_code=303)
-    if price <= Decimal("0.00"):
-        flash(request, "Price must be greater than 0 TL.", "error")
+    if price_dec is None or price_dec <= Decimal("0.00") or price_dec > MAX_MONEY_AMOUNT:
+        flash(request, "Price must be between 0.01 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/manager/products", status_code=303)
 
     disc_flag, disc_pct, disc_err = parse_discount_fields(
-        discount_available, discount_percentage, price, auto_enable_on_value=True
+        discount_available, discount_percentage, price_dec, auto_enable_on_value=True
     )
     if disc_err:
         flash(request, disc_err, "error")
@@ -1808,7 +2024,7 @@ def manager_product_create(
             pname,
             description.strip() or None,
             category,
-            price,
+            price_dec,
             disc_flag,
             disc_pct,
         ),
@@ -1824,7 +2040,7 @@ def manager_product_update(
     product_name: str = Form(...),
     description: str = Form(""),
     category: str = Form(...),
-    price: Decimal = Form(...),
+    price: str = Form(...),
     is_available: Optional[str] = Form(None),
     discount_available: Optional[str] = Form(None),
     discount_percentage: str = Form(""),
@@ -1834,18 +2050,19 @@ def manager_product_update(
         return blocked
 
     pname = product_name.strip()
+    price_dec = safe_decimal(price)
     if not pname:
         flash(request, "Product name cannot be empty.", "error")
         return RedirectResponse("/manager/products", status_code=303)
     if category not in PRODUCT_CATEGORIES:
         flash(request, "Please select a valid category.", "error")
         return RedirectResponse("/manager/products", status_code=303)
-    if price <= Decimal("0.00"):
-        flash(request, "Price must be greater than 0 TL.", "error")
+    if price_dec is None or price_dec <= Decimal("0.00") or price_dec > MAX_MONEY_AMOUNT:
+        flash(request, "Price must be between 0.01 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/manager/products", status_code=303)
 
     disc_flag, disc_pct, disc_err = parse_discount_fields(
-        discount_available, discount_percentage, price, auto_enable_on_value=False
+        discount_available, discount_percentage, price_dec, auto_enable_on_value=False
     )
     if disc_err:
         flash(request, disc_err, "error")
@@ -1862,7 +2079,7 @@ def manager_product_update(
             pname,
             description.strip() or None,
             category,
-            price,
+            price_dec,
             bool(is_available),
             disc_flag,
             disc_pct,
@@ -1996,15 +2213,35 @@ def manager_order_update(request: Request, order_id: int, order_status: str = Fo
         flash(request, "Invalid order status selected.", "error")
         return RedirectResponse("/manager/orders", status_code=303)
 
+    allowed_next = {
+        "Order Confirmed": {"Preparing", "On the way", "Delivered", "Cancelled"},
+        "Preparing": {"On the way", "Delivered", "Cancelled"},
+        "On the way": {"Delivered", "Cancelled"},
+    }
+    current = fetch_one(
+        "SELECT order_status FROM orders WHERE order_id = %s AND restaurant_id = %s",
+        (order_id, user["managed_restaurant_id"]),
+    )
+    if not current or current["order_status"] not in allowed_next:
+        flash(request, f"Order #{order_id} could not be updated (already completed/cancelled or not found).", "warning")
+        return RedirectResponse("/manager/orders", status_code=303)
+    cur_status = current["order_status"]
+    if order_status == cur_status:
+        flash(request, f"Order #{order_id} is already in '{cur_status}'.", "info")
+        return RedirectResponse("/manager/orders", status_code=303)
+    if order_status not in allowed_next[cur_status]:
+        flash(request, f"Cannot move order #{order_id} backward from '{cur_status}' to '{order_status}'.", "error")
+        return RedirectResponse("/manager/orders", status_code=303)
+
     updated = execute_query(
         """
         UPDATE orders
         SET order_status = %s
         WHERE order_id = %s
           AND restaurant_id = %s
-          AND order_status IN ('Order Confirmed', 'Preparing', 'On the way')
+          AND order_status = %s
         """,
-        (order_status, order_id, user["managed_restaurant_id"]),
+        (order_status, order_id, user["managed_restaurant_id"], cur_status),
     )
     if not updated:
         flash(request, f"Order #{order_id} could not be updated (already completed/cancelled or not found).", "warning")
@@ -2231,8 +2468,8 @@ async def admin_restaurant_create(request: Request):
     if not is_valid_email(email):
         flash(request, "Please enter a valid restaurant email address.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
-    if min_order_amount is None or min_order_amount < 0:
-        flash(request, "Minimum order amount must be 0 or greater.", "error")
+    if min_order_amount is None or min_order_amount < 0 or min_order_amount > MAX_MONEY_AMOUNT:
+        flash(request, "Minimum order amount must be between 0 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
 
     with get_db() as conn:
@@ -2311,8 +2548,8 @@ async def admin_restaurant_update(request: Request, restaurant_id: int):
     if not is_valid_email(email_clean):
         flash(request, "Please enter a valid restaurant email address.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
-    if min_order_amount is None or min_order_amount < 0:
-        flash(request, "Minimum order amount cannot be negative.", "error")
+    if min_order_amount is None or min_order_amount < 0 or min_order_amount > MAX_MONEY_AMOUNT:
+        flash(request, "Minimum order amount must be between 0 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
 
     cuisines = [c.strip() for c in cuisines_raw.split(",") if c.strip()]
@@ -2426,7 +2663,7 @@ def admin_product_create(
     product_name: str = Form(...),
     description: str = Form(""),
     category: str = Form(...),
-    price: Decimal = Form(...),
+    price: str = Form(...),
     discount_available: Optional[str] = Form(None),
     discount_percentage: str = Form(""),
 ):
@@ -2435,18 +2672,19 @@ def admin_product_create(
         return blocked
 
     pname = product_name.strip()
+    price_dec = safe_decimal(price)
     if not pname:
         flash(request, "Product name cannot be empty.", "error")
         return RedirectResponse("/admin/products", status_code=303)
     if category not in PRODUCT_CATEGORIES:
         flash(request, "Please select a valid category.", "error")
         return RedirectResponse("/admin/products", status_code=303)
-    if price <= Decimal("0.00"):
-        flash(request, "Price must be greater than 0 TL.", "error")
+    if price_dec is None or price_dec <= Decimal("0.00") or price_dec > MAX_MONEY_AMOUNT:
+        flash(request, "Price must be between 0.01 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/admin/products", status_code=303)
 
     disc_flag, disc_pct, disc_err = parse_discount_fields(
-        discount_available, discount_percentage, price, auto_enable_on_value=True
+        discount_available, discount_percentage, price_dec, auto_enable_on_value=True
     )
     if disc_err:
         flash(request, disc_err, "error")
@@ -2461,7 +2699,7 @@ def admin_product_create(
             )
             VALUES (%s, %s, %s, %s, %s, TRUE, %s, %s)
             """,
-            (restaurant_id, pname, description.strip() or None, category, price, disc_flag, disc_pct),
+            (restaurant_id, pname, description.strip() or None, category, price_dec, disc_flag, disc_pct),
         )
         flash(request, f"Product '{pname}' added.", "success")
     except (pg_errors.ForeignKeyViolation, pg_errors.CheckViolation):
@@ -2477,7 +2715,7 @@ def admin_product_update(
     product_name: str = Form(...),
     description: str = Form(""),
     category: str = Form(...),
-    price: Decimal = Form(...),
+    price: str = Form(...),
     is_available: Optional[str] = Form(None),
     discount_available: Optional[str] = Form(None),
     discount_percentage: str = Form(""),
@@ -2487,18 +2725,19 @@ def admin_product_update(
         return blocked
 
     pname = product_name.strip()
+    price_dec = safe_decimal(price)
     if not pname:
         flash(request, "Product name cannot be empty.", "error")
         return RedirectResponse("/admin/products", status_code=303)
     if category not in PRODUCT_CATEGORIES:
         flash(request, "Please select a valid category.", "error")
         return RedirectResponse("/admin/products", status_code=303)
-    if price <= Decimal("0.00"):
-        flash(request, "Price must be greater than 0 TL.", "error")
+    if price_dec is None or price_dec <= Decimal("0.00") or price_dec > MAX_MONEY_AMOUNT:
+        flash(request, "Price must be between 0.01 and 9,999,999.99 TL.", "error")
         return RedirectResponse("/admin/products", status_code=303)
 
     disc_flag, disc_pct, disc_err = parse_discount_fields(
-        discount_available, discount_percentage, price, auto_enable_on_value=False
+        discount_available, discount_percentage, price_dec, auto_enable_on_value=False
     )
     if disc_err:
         flash(request, disc_err, "error")
@@ -2517,7 +2756,7 @@ def admin_product_update(
                 pname,
                 description.strip() or None,
                 category,
-                price,
+                price_dec,
                 bool(is_available),
                 disc_flag,
                 disc_pct,
@@ -2701,6 +2940,13 @@ def admin_create_manager(
     user, blocked = require_admin(request)
     if blocked:
         return blocked
+    ip = _client_ip(request)
+    reg_bucket = f"register:ip:{ip}"
+    if _is_rate_limited(reg_bucket, AUTH_WINDOW_SECONDS):
+        flash(request, "Too many registration attempts. Please wait 10 minutes and try again.", "error")
+        return RedirectResponse("/register", status_code=303)
+    _record_rate_hit(reg_bucket, AUTH_WINDOW_SECONDS)
+
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
     fname = first_name.strip()
@@ -2714,8 +2960,8 @@ def admin_create_manager(
     if not is_valid_phone(phone_clean):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
         return RedirectResponse("/admin/members", status_code=303)
-    if len(password) < 6:
-        flash(request, "Password must be at least 6 characters long.", "error")
+    if len(password) < 6 or len(password.encode("utf-8")) > 72:
+        flash(request, "Password must be between 6 and 72 bytes long.", "error")
         return RedirectResponse("/admin/members", status_code=303)
     try:
         with get_db() as conn:
