@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
@@ -348,6 +349,28 @@ ORDER_STATUSES = ["Order Confirmed", "Preparing", "On the way", "Delivered", "Ca
 PRODUCT_CATEGORIES = ["Main Course", "Drinks", "Sweets", "Other"]
 DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 GENDERS = ["Male", "Female", "Other", "Prefer not to say"]
+
+ANKARA_TZ = timezone(timedelta(hours=3))
+SORT_OPTIONS = {
+    "rating": ("Highest Rated", "avg_rating DESC, r.name ASC"),
+    "min_order": ("Lowest Min. Order", "r.min_order_amount ASC, avg_rating DESC, r.name ASC"),
+    "dishes": ("Most Dishes", "product_count DESC, avg_rating DESC, r.name ASC"),
+    "name": ("Name (A–Z)", "r.name ASC"),
+}
+
+
+def _compute_open_status(open_time, close_time, now_t):
+    if open_time is None or close_time is None:
+        return True, "Hours N/A"
+    if open_time == close_time:
+        return True, "Open · 24 Hours"
+    if open_time < close_time:
+        is_open = open_time <= now_t < close_time
+    else:
+        is_open = now_t >= open_time or now_t < close_time
+    if is_open:
+        return True, f"Open · Until {close_time.strftime('%H:%M')}"
+    return False, f"Closed · Opens {open_time.strftime('%H:%M')}"
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 PHONE_RE = re.compile(r"^[0-9]{10,15}$")
@@ -763,8 +786,14 @@ def home(
     q: Optional[str] = None,
     cuisine: Optional[str] = None,
     delivery_type: Optional[str] = None,
+    sort: Optional[str] = None,
 ):
     delivery_type = delivery_type if delivery_type in DELIVERY_TYPES else None
+    selected_sort = sort if sort in SORT_OPTIONS else "rating"
+    now_tr = datetime.now(ANKARA_TZ)
+    today_day = now_tr.strftime("%A")
+    now_t = now_tr.time()
+
     cuisines = fetch_all("SELECT DISTINCT cuisine_type FROM restaurant_cuisine ORDER BY cuisine_type")
     query = """
         SELECT
@@ -780,9 +809,13 @@ def home(
             COALESCE(rev_stats.review_count, 0)   AS review_count,
             COALESCE(prod_stats.product_count, 0) AS product_count,
             COALESCE(cuis.cuisine_list, '')       AS cuisine_list,
-            COALESCE(deliv.delivery_list, '')     AS delivery_list
+            COALESCE(deliv.delivery_list, '')     AS delivery_list,
+            wh.opening_time                       AS today_open,
+            wh.closing_time                       AS today_close
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
+        LEFT JOIN restaurant_working_hours wh
+               ON r.restaurant_id = wh.restaurant_id AND wh.day = %s
         LEFT JOIN (
             SELECT restaurant_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS review_count
             FROM restaurant_review
@@ -806,7 +839,7 @@ def home(
         ) deliv ON r.restaurant_id = deliv.restaurant_id
         WHERE 1=1
     """
-    params = []
+    params = [today_day]
     if cuisine:
         query += """
             AND EXISTS (
@@ -844,10 +877,13 @@ def home(
         """
         params.extend([like] * 7)
 
-    query += " ORDER BY avg_rating DESC, r.name ASC"
+    query += f" ORDER BY {SORT_OPTIONS[selected_sort][1]}"
     restaurants = fetch_all(query, params)
     for r in restaurants:
         r["banner_url"] = get_restaurant_banner_url(r["restaurant_id"], r["name"])
+        is_open, hours_label = _compute_open_status(r.get("today_open"), r.get("today_close"), now_t)
+        r["is_open"] = is_open
+        r["hours_label"] = hours_label
 
     stats = fetch_one(
         """
@@ -867,6 +903,8 @@ def home(
             "selected_cuisine": cuisine or "",
             "selected_delivery_type": delivery_type or "",
             "search_query": q_clean,
+            "selected_sort": selected_sort,
+            "sort_options": [(k, label) for k, (label, _) in SORT_OPTIONS.items()],
             "stats": stats,
         },
     )
@@ -918,6 +956,15 @@ def restaurant_detail(
         """,
         (restaurant_id,),
     )
+    now_tr = datetime.now(ANKARA_TZ)
+    today_wh = next((wh for wh in working_hours if wh["day"] == now_tr.strftime("%A")), None)
+    is_open, hours_label = _compute_open_status(
+        today_wh["opening_time"] if today_wh else None,
+        today_wh["closing_time"] if today_wh else None,
+        now_tr.time(),
+    )
+    restaurant["is_open"] = is_open
+    restaurant["hours_label"] = hours_label
 
     prod_sql = "SELECT * FROM product WHERE restaurant_id = %s"
     prod_params = [restaurant_id]

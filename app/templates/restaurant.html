@@ -37,14 +37,19 @@
         <span class="badge badge-neutral">{{ dt | replace('_', ' ') }}</span>
       {% endfor %}
     </div>
-    <details>
-      <summary>{{ icon('clock', 15) }} Working Hours (7 Days)</summary>
-      <div style="display:flex;gap:0.95rem;flex-wrap:wrap;margin-top:0.65rem;font-size:0.84rem;" class="tabular">
-        {% for wh in working_hours %}
-          <span><strong>{{ wh.day[:3] }}:</strong> {{ wh.opening_time.strftime('%H:%M') }}–{{ wh.closing_time.strftime('%H:%M') }}</span>
-        {% endfor %}
-      </div>
-    </details>
+    <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+      <span class="status-pill {% if restaurant.is_open %}is-open{% else %}is-closed{% endif %} tabular">
+        <span class="status-dot"></span>{{ restaurant.hours_label }}
+      </span>
+      <details>
+        <summary>{{ icon('clock', 15) }} Working Hours (7 Days)</summary>
+        <div style="display:flex;gap:0.95rem;flex-wrap:wrap;margin-top:0.65rem;font-size:0.84rem;" class="tabular">
+          {% for wh in working_hours %}
+            <span><strong>{{ wh.day[:3] }}:</strong> {{ wh.opening_time.strftime('%H:%M') }}–{{ wh.closing_time.strftime('%H:%M') }}</span>
+          {% endfor %}
+        </div>
+      </details>
+    </div>
   </div>
 </div>
 
@@ -60,6 +65,7 @@
 </div>
 
 <form method="post" action="/restaurants/{{ restaurant.restaurant_id }}/order" id="orderForm">
+  <div id="hiddenCartInputs"></div>
   <div class="restaurant-layout">
     <div>
       <div class="section-header">
@@ -223,12 +229,57 @@
 
 <script>
   const MIN_ORDER_AMOUNT = {{ "%.2f"|format(restaurant.min_order_amount) }};
+  const CART_KEY = 'biteflow_cart_{{ restaurant.restaurant_id }}';
+
+  function loadStoredCart() {
+    try {
+      const raw = sessionStorage.getItem(CART_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveStoredCart(cart) {
+    try {
+      if (Object.keys(cart).length === 0) {
+        sessionStorage.removeItem(CART_KEY);
+      } else {
+        sessionStorage.setItem(CART_KEY, JSON.stringify(cart));
+      }
+    } catch (e) {}
+  }
 
   function changeQty(pid, delta) {
     const input = document.getElementById('qty_' + pid);
+    if (!input) return;
     const next = Math.max(0, Math.min(20, (parseInt(input.value, 10) || 0) + delta));
     input.value = next;
     recalcCart();
+  }
+
+  function removeCartItem(pid) {
+    const key = String(pid);
+    const visibleInput = document.getElementById('qty_' + key);
+    if (visibleInput) {
+      visibleInput.value = 0;
+    }
+    const cart = loadStoredCart();
+    delete cart[key];
+    saveStoredCart(cart);
+    recalcCart();
+  }
+
+  function restoreVisibleInputs() {
+    const cart = loadStoredCart();
+    document.querySelectorAll('.qty-input').forEach(inp => {
+      const pid = inp.id.replace('qty_', '');
+      if (cart[pid] && cart[pid].qty > 0) {
+        inp.value = Math.max(0, Math.min(20, parseInt(cart[pid].qty, 10) || 0));
+      }
+    });
   }
 
   function recalcCart() {
@@ -237,30 +288,76 @@
     const totalEl = document.getElementById('cartTotal');
     const noticeEl = document.getElementById('minOrderNotice');
     const submitBtn = document.getElementById('placeOrderBtn');
+    const hiddenWrap = document.getElementById('hiddenCartInputs');
+
+    const cart = loadStoredCart();
+    const visiblePids = new Set();
+
+    inputs.forEach(inp => {
+      const pid = inp.id.replace('qty_', '');
+      visiblePids.add(pid);
+      const qty = Math.max(0, Math.min(20, parseInt(inp.value, 10) || 0));
+      const price = parseFloat(inp.dataset.price) || 0;
+      const name = inp.dataset.name || 'Item';
+      if (qty > 0) {
+        cart[pid] = { qty: qty, price: price, name: name };
+      } else {
+        delete cart[pid];
+      }
+    });
+
+    saveStoredCart(cart);
+
+    if (hiddenWrap) {
+      hiddenWrap.textContent = '';
+    }
 
     let total = 0;
     let itemCount = 0;
     const frag = document.createDocumentFragment();
 
-    inputs.forEach(inp => {
-      const qty = Math.max(0, Math.min(20, parseInt(inp.value, 10) || 0));
-      const price = parseFloat(inp.dataset.price) || 0;
-      if (qty > 0) {
-        itemCount += qty;
-        const sub = qty * price;
-        total += sub;
+    Object.keys(cart).forEach(pid => {
+      const entry = cart[pid];
+      const qty = Math.max(0, Math.min(20, parseInt(entry.qty, 10) || 0));
+      const price = parseFloat(entry.price) || 0;
+      if (qty <= 0) return;
 
-        const row = document.createElement('div');
-        row.style.cssText = 'display:flex;justify-content:space-between;margin-bottom:0.35rem;color:var(--ink);';
-        const labelSpan = document.createElement('span');
-        labelSpan.textContent = (inp.dataset.name || 'Item') + ' × ' + qty;
-        const priceStrong = document.createElement('strong');
-        priceStrong.className = 'tabular';
-        priceStrong.textContent = sub.toFixed(2) + ' TL';
-        row.appendChild(labelSpan);
-        row.appendChild(priceStrong);
-        frag.appendChild(row);
+      itemCount += qty;
+      const sub = qty * price;
+      total += sub;
+
+      if (hiddenWrap && !visiblePids.has(pid)) {
+        const hidden = document.createElement('input');
+        hidden.type = 'hidden';
+        hidden.name = 'qty_' + pid;
+        hidden.value = String(qty);
+        hiddenWrap.appendChild(hidden);
       }
+
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:0.45rem;margin-bottom:0.4rem;color:var(--ink);';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = (entry.name || 'Item') + ' × ' + qty;
+
+      const rightGroup = document.createElement('span');
+      rightGroup.style.cssText = 'display:inline-flex;align-items:center;gap:0.4rem;flex-shrink:0;';
+
+      const priceStrong = document.createElement('strong');
+      priceStrong.className = 'tabular';
+      priceStrong.textContent = sub.toFixed(2) + ' TL';
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'cart-remove-btn';
+      rmBtn.setAttribute('aria-label', 'Remove ' + (entry.name || 'item'));
+      rmBtn.textContent = '×';
+      rmBtn.addEventListener('click', function() { removeCartItem(pid); });
+
+      rightGroup.appendChild(priceStrong);
+      rightGroup.appendChild(rmBtn);
+      row.appendChild(labelSpan);
+      row.appendChild(rightGroup);
+      frag.appendChild(row);
     });
 
     summaryEl.textContent = '';
@@ -297,7 +394,16 @@
       ag.style.display = dt.value === 'Pick_up' ? 'none' : 'block';
     }
   }
+
+  const orderFormEl = document.getElementById('orderForm');
+  if (orderFormEl) {
+    orderFormEl.addEventListener('submit', function() {
+      try { sessionStorage.removeItem(CART_KEY); } catch (e) {}
+    });
+  }
+
   toggleAddr();
+  restoreVisibleInputs();
   recalcCart();
 </script>
 {% endblock %}

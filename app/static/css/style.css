@@ -1546,3 +1546,197 @@ html[data-theme="dark"] .badge-sql-DELETE { background: rgba(239, 68, 68, 0.22);
   border-color: var(--brand);
   color: var(--brand);
 }
+
+/* ================= Storefront Sorting, Live Status & Persistent Cart ================= */
+.sort-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.sort-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0;
+}
+
+.sort-select {
+  appearance: none;
+  padding: 0.42rem 2rem 0.42rem 0.78rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") no-repeat right 0.72rem center;
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sort-select:focus {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.24rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.status-pill.is-open {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.status-pill.is-open .status-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
+}
+
+.status-pill.is-closed {
+  background: var(--surface-pill);
+  color: var(--muted);
+}
+
+.status-pill.is-closed .status-dot {
+  background: #94a3b8;
+}
+
+html[data-theme="dark"] .status-pill.is-open {
+  background: rgba(22, 163, 74, 0.2);
+  color: #86efac;
+}
+
+html[data-theme="dark"] .status-pill.is-closed {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.cart-remove-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-pill);
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cart-remove-btn:hover {
+  border-color: #dc2626;
+  color: #dc2626;
+  background: #fef2f2;
+}
+
+html[data-theme="dark"] .cart-remove-btn:hover {
+  background: rgba(220, 38, 38, 0.2);
+  color: #fca5a5;
+}
+
+/* ================= Animated Order Progress Bar ================= */
+.order-progress-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-pill);
+  overflow: hidden;
+  margin-top: 0.75rem;
+}
+
+.order-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  animation: bfBarGrow 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.order-progress-fill.is-live {
+  background: linear-gradient(90deg, #ea580c 0%, #fb923c 50%, #ea580c 100%);
+  background-size: 200% 100%;
+  animation:
+    bfBarGrow 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    bfProgressFlow 2.2s linear infinite;
+}
+
+.order-progress-fill.is-complete {
+  background: linear-gradient(90deg, #16a34a 0%, #22c55e 100%);
+}
+
+.order-stepper {
+  margin-top: 0.6rem;
+}
+
+.order-stepper.is-live .order-step.current {
+  background: linear-gradient(110deg, #ea580c 0%, #f97316 48%, #c2410c 100%);
+  background-size: 200% 100%;
+  animation: bfProgressFlow 2.8s ease infinite;
+}
+
+.order-stepper.is-live .order-step.current .order-step-dot {
+  animation: bfStepPulse 1.9s ease-in-out infinite;
+}
+
+.order-stepper.is-complete .order-step.done {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.order-stepper.is-complete .order-step.done .order-step-dot {
+  background: #16a34a;
+  border-color: #16a34a;
+}
+
+.order-stepper.is-complete .order-step.current {
+  background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .order-stepper.is-complete .order-step.done {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+@keyframes bfBarGrow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes bfProgressFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+@keyframes bfStepPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 255, 255, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .order-progress-fill,
+  .order-progress-fill.is-live,
+  .order-stepper.is-live .order-step.current,
+  .order-stepper.is-live .order-step.current .order-step-dot {
+    animation: none !important;
+  }
+}

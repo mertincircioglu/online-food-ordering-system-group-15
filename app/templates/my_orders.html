@@ -36,7 +36,10 @@
           </div>
 
           {% if step_idx > 0 %}
-            <div class="order-stepper" aria-label="Order progress">
+            <div class="order-progress-track" aria-hidden="true">
+              <div class="order-progress-fill {% if step_idx == 4 %}is-complete{% else %}is-live{% endif %}" style="width: {{ step_idx * 25 }}%;"></div>
+            </div>
+            <div class="order-stepper {% if step_idx == 4 %}is-complete{% else %}is-live{% endif %}" aria-label="Order progress">
               {% for idx, label in [(1, 'Order Confirmed'), (2, 'Preparing'), (3, 'On the way'), (4, 'Delivered')] %}
                 <div class="order-step {% if step_idx > idx %}done{% elif step_idx == idx %}done current{% endif %}">
                   <span class="order-step-dot">

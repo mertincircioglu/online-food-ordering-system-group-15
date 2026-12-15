@@ -10,7 +10,10 @@
 
     <form method="get" action="/#kitchens" class="search-bar" role="search">
       {{ icon('search', 18) }}
-      <input type="text" name="q" value="{{ search_query }}" aria-label="Search restaurants, dishes, cuisines, or districts" placeholder="Search restaurant, dish, cuisine, or district (e.g. Incek, Pizza, Adana)..." />
+      <input type="text" name="q" value="{{ search_query }}" aria-label="Search restaurants, dishes, cuisines, or districts" placeholder="Search restaurant, dish, cuisine, or district..." />
+      {% if selected_cuisine %}<input type="hidden" name="cuisine" value="{{ selected_cuisine }}" />{% endif %}
+      {% if selected_delivery_type %}<input type="hidden" name="delivery_type" value="{{ selected_delivery_type }}" />{% endif %}
+      {% if selected_sort != 'rating' %}<input type="hidden" name="sort" value="{{ selected_sort }}" />{% endif %}
       <button type="submit" class="btn btn-primary">Search</button>
     </form>
   </div>
@@ -60,17 +63,30 @@
     <h2>Featured Kitchens</h2>
     <span class="badge badge-neutral tabular">{{ restaurants | length }} of {{ stats.restaurant_count }} kitchens</span>
   </div>
-  {% if search_query or selected_cuisine or selected_delivery_type %}
-    <a href="/#kitchens" class="btn btn-secondary btn-sm">Clear All Filters</a>
-  {% endif %}
+  <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+    <form method="get" action="/#kitchens" class="sort-form">
+      {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}" />{% endif %}
+      {% if selected_cuisine %}<input type="hidden" name="cuisine" value="{{ selected_cuisine }}" />{% endif %}
+      {% if selected_delivery_type %}<input type="hidden" name="delivery_type" value="{{ selected_delivery_type }}" />{% endif %}
+      <label for="sortSelect" class="sort-label">Sort:</label>
+      <select id="sortSelect" name="sort" class="sort-select" onchange="this.form.submit()">
+        {% for val, label in sort_options %}
+          <option value="{{ val }}" {% if selected_sort == val %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </form>
+    {% if search_query or selected_cuisine or selected_delivery_type %}
+      <a href="/{% if selected_sort != 'rating' %}?sort={{ selected_sort }}{% endif %}#kitchens" class="btn btn-secondary btn-sm">Clear Filters</a>
+    {% endif %}
+  </div>
 </div>
 
 <div class="filter-panel">
   <div class="filter-label">Filter by Cuisine</div>
   <div class="chip-row" style="margin-bottom:0.9rem;">
-    <a href="/{% if selected_delivery_type %}?delivery_type={{ selected_delivery_type | urlencode }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}#kitchens" class="chip {% if not selected_cuisine %}active{% endif %}">All Cuisines</a>
+    <a href="/?{% if selected_delivery_type %}delivery_type={{ selected_delivery_type | urlencode }}&{% endif %}{% if search_query %}q={{ search_query | urlencode }}&{% endif %}{% if selected_sort != 'rating' %}sort={{ selected_sort }}&{% endif %}#kitchens" class="chip {% if not selected_cuisine %}active{% endif %}">All Cuisines</a>
     {% for c in cuisines %}
-      <a href="/?cuisine={{ c | urlencode }}{% if selected_delivery_type %}&delivery_type={{ selected_delivery_type | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}#kitchens"
+      <a href="/?cuisine={{ c | urlencode }}{% if selected_delivery_type %}&delivery_type={{ selected_delivery_type | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% if selected_sort != 'rating' %}&sort={{ selected_sort }}{% endif %}#kitchens"
          class="chip {% if selected_cuisine == c %}active{% endif %}">
         {{ c }}
       </a>
@@ -79,9 +95,9 @@
 
   <div class="filter-label">Filter by Delivery Option</div>
   <div class="chip-row">
-    <a href="/{% if selected_cuisine %}?cuisine={{ selected_cuisine | urlencode }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}#kitchens" class="chip {% if not selected_delivery_type %}active{% endif %}">All Delivery Types</a>
+    <a href="/?{% if selected_cuisine %}cuisine={{ selected_cuisine | urlencode }}&{% endif %}{% if search_query %}q={{ search_query | urlencode }}&{% endif %}{% if selected_sort != 'rating' %}sort={{ selected_sort }}&{% endif %}#kitchens" class="chip {% if not selected_delivery_type %}active{% endif %}">All Delivery Types</a>
     {% for dt in delivery_types %}
-      <a href="/?delivery_type={{ dt }}{% if selected_cuisine %}&cuisine={{ selected_cuisine | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}#kitchens"
+      <a href="/?delivery_type={{ dt }}{% if selected_cuisine %}&cuisine={{ selected_cuisine | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% if selected_sort != 'rating' %}&sort={{ selected_sort }}{% endif %}#kitchens"
          class="chip {% if selected_delivery_type == dt %}active{% endif %}">
         {{ dt | replace('_', ' ') }}
       </a>
@@ -106,7 +122,12 @@
         </div>
         <div class="card-body" style="display:flex;flex-direction:column;flex:1;justify-content:space-between;">
           <div>
-            <h3>{{ r.name }}</h3>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;margin-bottom:0.25rem;">
+              <h3 style="margin:0;">{{ r.name }}</h3>
+              <span class="status-pill {% if r.is_open %}is-open{% else %}is-closed{% endif %} tabular">
+                <span class="status-dot"></span>{{ r.hours_label }}
+              </span>
+            </div>
             <div class="meta-item" style="font-size:0.87rem;color:var(--muted);">
               {{ icon('map-pin', 15) }}
               <span>{{ r.neighborhood }}, {{ r.district }}, {{ r.province }}</span>

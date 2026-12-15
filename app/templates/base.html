@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=11" />
+  <link rel="stylesheet" href="/static/css/style.css?v=12" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -201,6 +201,24 @@
         if (msg && !window.confirm(msg)) {
           e.preventDefault();
         }
+      });
+
+      document.addEventListener('change', function(e) {
+        var input = e.target;
+        if (!input || !input.matches || !input.matches('input[type="file"][data-preview-target]')) return;
+        var file = input.files && input.files[0];
+        if (!file || !file.type || file.type.indexOf('image/') !== 0) return;
+        var target = document.querySelector(input.getAttribute('data-preview-target'));
+        if (!target) return;
+        var reader = new FileReader();
+        reader.onload = function(ev) {
+          if (ev.target && ev.target.result) {
+            target.style.backgroundImage = 'url("' + ev.target.result + '")';
+            target.style.backgroundSize = 'cover';
+            target.style.backgroundPosition = 'center';
+          }
+        };
+        reader.readAsDataURL(file);
       });
     })();
   </script>
