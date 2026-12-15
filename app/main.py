@@ -975,15 +975,6 @@ def restaurant_detail(
         return RedirectResponse("/", status_code=303)
     restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
-    is_open, hours_label = _get_restaurant_open_status(restaurant_id)
-    if not is_open:
-        flash(
-            request,
-            f"{restaurant['name']} is currently closed ({hours_label}). Orders can only be placed during working hours.",
-            "error",
-        )
-        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
-
     cuisines = fetch_all(
         "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s ORDER BY cuisine_type",
         (restaurant_id,),
