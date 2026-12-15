@@ -682,6 +682,11 @@ html[data-theme="dark"] .chip-discount {
 .banner-2 { background: linear-gradient(135deg, #92400e 0%, #d97706 100%); }
 .banner-3 { background: linear-gradient(135deg, #3730a3 0%, #6366f1 100%); }
 .banner-4 { background: linear-gradient(135deg, #075985 0%, #0284c7 100%); }
+.banner-5 { background: linear-gradient(135deg, #155e75 0%, #0891b2 100%); }
+.banner-6 { background: linear-gradient(135deg, #9d174d 0%, #e11d48 100%); }
+.banner-7 { background: linear-gradient(135deg, #7c2d12 0%, #b45309 100%); }
+
+#kitchens { scroll-margin-top: 84px; }
 
 .banner-top {
   position: relative;

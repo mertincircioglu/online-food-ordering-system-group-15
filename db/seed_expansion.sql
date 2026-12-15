@@ -214,4 +214,24 @@ BEGIN
             INSERT INTO restaurant_manager (member_id, restaurant_id) VALUES (mid_tmp, rid_pide);
         END IF;
     END IF;
+
+    -- ------------------------------------------------------------------------
+    -- 5. Shared Cuisines Across Restaurants (multi-kitchen filtering)
+    -- ------------------------------------------------------------------------
+    INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type)
+    SELECT r.restaurant_id, v.ctype
+    FROM (VALUES
+        ('Anatolia Grill House',           'Turkish'),
+        ('Artisan Pide & Lahmacun Firini', 'Turkish'),
+        ('Bosphorus Seafood & Meze',       'Turkish'),
+        ('Artisan Pide & Lahmacun Firini', 'Grill & BBQ'),
+        ('Smash & Craft Burgers',          'Grill & BBQ'),
+        ('Napoli Woodfire Pizzeria',       'Mediterranean'),
+        ('Green Bowl Kitchen',             'Mediterranean'),
+        ('Sakura Sushi Bar',               'Asian'),
+        ('Spice Route Indian Kitchen',     'Asian'),
+        ('Sakura Sushi Bar',               'Healthy')
+    ) AS v(rname, ctype)
+    INNER JOIN restaurant r ON r.name = v.rname
+    ON CONFLICT (restaurant_id, cuisine_type) DO NOTHING;
 END $$;

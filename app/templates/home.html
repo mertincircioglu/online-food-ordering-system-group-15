@@ -8,11 +8,9 @@
     <h1>Delicious food, ordered in seconds.</h1>
     <p>Filter local kitchens by cuisine, district, and delivery method. Unlock active menu discounts, coordinate-based ETAs, and verified order reviews.</p>
 
-    <form method="get" action="/" class="search-bar" role="search">
-      {% if selected_cuisine %}<input type="hidden" name="cuisine" value="{{ selected_cuisine }}" />{% endif %}
-      {% if selected_delivery_type %}<input type="hidden" name="delivery_type" value="{{ selected_delivery_type }}" />{% endif %}
+    <form method="get" action="/#kitchens" class="search-bar" role="search">
       {{ icon('search', 18) }}
-      <input type="text" name="q" value="{{ search_query }}" aria-label="Search restaurants, cuisines, or districts" placeholder="Search restaurant, cuisine, or district (e.g. Cankaya, Pizza, Sushi)..." />
+      <input type="text" name="q" value="{{ search_query }}" aria-label="Search restaurants, dishes, cuisines, or districts" placeholder="Search restaurant, dish, cuisine, or district (e.g. Incek, Pizza, Adana)..." />
       <button type="submit" class="btn btn-primary">Search</button>
     </form>
   </div>
@@ -57,19 +55,22 @@
   </div>
 </section>
 
-<div class="section-header">
-  <h2>Featured Kitchens</h2>
+<div class="section-header" id="kitchens">
+  <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+    <h2>Featured Kitchens</h2>
+    <span class="badge badge-neutral tabular">{{ restaurants | length }} of {{ stats.restaurant_count }} kitchens</span>
+  </div>
   {% if search_query or selected_cuisine or selected_delivery_type %}
-    <a href="/" class="btn btn-secondary btn-sm">Clear All Filters</a>
+    <a href="/#kitchens" class="btn btn-secondary btn-sm">Clear All Filters</a>
   {% endif %}
 </div>
 
 <div class="filter-panel">
   <div class="filter-label">Filter by Cuisine</div>
   <div class="chip-row" style="margin-bottom:0.9rem;">
-    <a href="/{% if selected_delivery_type %}?delivery_type={{ selected_delivery_type }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}" class="chip {% if not selected_cuisine %}active{% endif %}">All Cuisines</a>
+    <a href="/{% if selected_delivery_type %}?delivery_type={{ selected_delivery_type }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}#kitchens" class="chip {% if not selected_cuisine %}active{% endif %}">All Cuisines</a>
     {% for c in cuisines %}
-      <a href="/?cuisine={{ c | urlencode }}{% if selected_delivery_type %}&delivery_type={{ selected_delivery_type }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}"
+      <a href="/?cuisine={{ c | urlencode }}{% if selected_delivery_type %}&delivery_type={{ selected_delivery_type }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}#kitchens"
          class="chip {% if selected_cuisine == c %}active{% endif %}">
         {{ c }}
       </a>
@@ -78,9 +79,9 @@
 
   <div class="filter-label">Filter by Delivery Option</div>
   <div class="chip-row">
-    <a href="/{% if selected_cuisine %}?cuisine={{ selected_cuisine | urlencode }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}" class="chip {% if not selected_delivery_type %}active{% endif %}">All Delivery Types</a>
+    <a href="/{% if selected_cuisine %}?cuisine={{ selected_cuisine | urlencode }}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}{% elif search_query %}?q={{ search_query | urlencode }}{% endif %}#kitchens" class="chip {% if not selected_delivery_type %}active{% endif %}">All Delivery Types</a>
     {% for dt in delivery_types %}
-      <a href="/?delivery_type={{ dt }}{% if selected_cuisine %}&cuisine={{ selected_cuisine | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}"
+      <a href="/?delivery_type={{ dt }}{% if selected_cuisine %}&cuisine={{ selected_cuisine | urlencode }}{% endif %}{% if search_query %}&q={{ search_query | urlencode }}{% endif %}#kitchens"
          class="chip {% if selected_delivery_type == dt %}active{% endif %}">
         {{ dt | replace('_', ' ') }}
       </a>
@@ -92,7 +93,7 @@
   <div class="grid-3">
     {% for r in restaurants %}
       <article class="card restaurant-card">
-        <div class="restaurant-banner banner-{{ loop.index0 % 5 }}">
+        <div class="restaurant-banner banner-{{ (r.restaurant_id - 1) % 8 }}">
           <div class="banner-top">
             <span class="cuisine-tag">{{ r.cuisine_list or 'General' }}</span>
             <span class="rating-pill">{{ icon('star', 14) }} {{ "%.1f"|format(r.avg_rating) }} <span style="color:var(--muted);font-weight:500;">({{ r.review_count }})</span></span>
@@ -128,7 +129,7 @@
     <div class="card-body" style="text-align:center;padding:3rem;">
       <h3 style="margin-top:0;">No restaurants matched your filters</h3>
       <p style="color:var(--muted);">Try clearing filters or searching another district or cuisine.</p>
-      <a href="/" class="btn btn-primary">Show All Restaurants</a>
+      <a href="/#kitchens" class="btn btn-primary">Show All Restaurants</a>
     </div>
   </div>
 {% endif %}

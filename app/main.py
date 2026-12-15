@@ -539,16 +539,26 @@ def home(
             )
         """
         params.append(delivery_type)
-    if q:
-        like = f"%{q.strip().lower()}%"
+    q_clean = (q or "").strip()
+    if q_clean:
+        like = f"%{q_clean.lower()}%"
         query += """
             AND (
                 LOWER(r.name) LIKE %s
+                OR LOWER(a.province) LIKE %s
                 OR LOWER(a.district) LIKE %s
+                OR LOWER(a.subdistrict) LIKE %s
+                OR LOWER(a.neighborhood) LIKE %s
                 OR LOWER(COALESCE(cuis.cuisine_list, '')) LIKE %s
+                OR EXISTS (
+                    SELECT 1 FROM product p
+                    WHERE p.restaurant_id = r.restaurant_id
+                      AND p.is_available = TRUE
+                      AND LOWER(p.product_name) LIKE %s
+                )
             )
         """
-        params.extend([like, like, like])
+        params.extend([like] * 7)
 
     query += " ORDER BY avg_rating DESC, r.name ASC"
     restaurants = fetch_all(query, params)
@@ -570,7 +580,7 @@ def home(
             "delivery_types": DELIVERY_TYPES,
             "selected_cuisine": cuisine or "",
             "selected_delivery_type": delivery_type or "",
-            "search_query": q or "",
+            "search_query": q_clean,
             "stats": stats,
         },
     )

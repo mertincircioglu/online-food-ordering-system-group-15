@@ -306,16 +306,16 @@ INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES
 (7, 'Platform_carrier'), (7, 'Restaurant_carrier'), (7, 'Pick_up'),
 (8, 'Platform_carrier'), (8, 'Restaurant_carrier'), (8, 'Pick_up');
 
--- 11. Restaurant Cuisines (16 records)
+-- 11. Restaurant Cuisines (26 records with shared categories for multi-kitchen filtering)
 INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type) VALUES
-(1, 'Turkish Kebab'), (1, 'Grill & BBQ'),
-(2, 'Italian'),       (2, 'Woodfire Pizza'),
-(3, 'American'),      (3, 'Burgers'),
-(4, 'Japanese'),      (4, 'Sushi'),
-(5, 'Healthy'),       (5, 'Salads & Bowls'),
-(6, 'Seafood'),       (6, 'Mediterranean'),
-(7, 'Indian'),        (7, 'Curry & Tandoori'),
-(8, 'Turkish Pide'),  (8, 'Bakery & Grill');
+(1, 'Turkish'),       (1, 'Turkish Kebab'),    (1, 'Grill & BBQ'),
+(2, 'Italian'),       (2, 'Woodfire Pizza'),   (2, 'Mediterranean'),
+(3, 'American'),      (3, 'Burgers'),          (3, 'Grill & BBQ'),
+(4, 'Japanese'),      (4, 'Sushi'),            (4, 'Asian'),          (4, 'Healthy'),
+(5, 'Healthy'),       (5, 'Salads & Bowls'),   (5, 'Mediterranean'),
+(6, 'Seafood'),       (6, 'Mediterranean'),    (6, 'Turkish'),
+(7, 'Indian'),        (7, 'Curry & Tandoori'), (7, 'Asian'),
+(8, 'Turkish'),       (8, 'Turkish Pide'),     (8, 'Bakery & Grill'), (8, 'Grill & BBQ');
 
 -- 12. Products (58 records across 8 restaurants & all 4 categories)
 INSERT INTO product (restaurant_id, product_name, description, category, price, is_available, discount_available, discount_percentage) VALUES
