@@ -11,7 +11,10 @@ A fully Dockerized, 3-role web application backed by **PostgreSQL 16** and **Fas
 
 ## Live Deployment (AWS EC2 + Custom Domain)
 
-- **Custom Domain (HTTPS):** https://biteflow.online
+- **Storefront (HTTPS):** https://biteflow.online
+- **Login:** https://biteflow.online/login
+- **Admin Panel:** https://biteflow.online/admin
+- **Restaurant Manager Portal:** https://biteflow.online/manager
 - **AWS EC2 Public IP (HTTP):** http://16.171.26.54
 
 ---
@@ -55,12 +58,7 @@ cd online-food-ordering-system-group-15
 docker compose up
 ```
 
-Once the containers are running, open the application in your browser at:
-
-- **Storefront URL:** `http://localhost:8000`
-- **Login URL:** `http://localhost:8000/login`
-- **Admin Panel URL:** `http://localhost:8000/admin`
-- **Restaurant Manager Portal URL:** `http://localhost:8000/manager`
+Once the local containers are running on your machine, the app is available on port `8000` (routes `/`, `/login`, `/admin`, `/manager`) — or visit https://biteflow.online directly to explore the live deployment without running Docker locally.
 
 > PostgreSQL automatically executes [`db/init.sql`](db/init.sql) on first startup, creating all **15 normalized tables** with constraints and seeding at least 3+ realistic records in every table.
 
