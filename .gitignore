@@ -6,3 +6,5 @@ venv/
 .DS_Store
 Thumbs.db
 *.log
+app/static/uploads/*
+!app/static/uploads/.gitkeep

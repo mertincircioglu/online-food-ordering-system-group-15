@@ -5,9 +5,10 @@ import secrets
 import time
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -94,6 +95,93 @@ def _clear_failed_logins(ip: str):
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
+
+UPLOAD_DIR = Path("static/uploads/restaurants")
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+MAX_BANNER_BYTES = 5 * 1024 * 1024
+
+DEFAULT_RESTAURANT_IMAGES = {
+    "Anatolia Grill House": "/static/images/restaurants/anatolia-grill.jpg",
+    "Napoli Woodfire Pizzeria": "/static/images/restaurants/napoli-woodfire.jpg",
+    "Smash & Craft Burgers": "/static/images/restaurants/smash-craft.jpg",
+    "Sakura Sushi Bar": "/static/images/restaurants/sakura-sushi.jpg",
+    "Green Bowl Kitchen": "/static/images/restaurants/green-bowl.jpg",
+    "Bosphorus Seafood & Meze": "/static/images/restaurants/bosphorus-seafood.jpg",
+    "Spice Route Indian Kitchen": "/static/images/restaurants/spice-route-indian.jpg",
+    "Artisan Pide & Lahmacun Firini": "/static/images/restaurants/artisan-pide.jpg",
+}
+
+DEFAULT_RESTAURANT_IMAGES_BY_ID = {
+    1: "/static/images/restaurants/anatolia-grill.jpg",
+    2: "/static/images/restaurants/napoli-woodfire.jpg",
+    3: "/static/images/restaurants/smash-craft.jpg",
+    4: "/static/images/restaurants/sakura-sushi.jpg",
+    5: "/static/images/restaurants/green-bowl.jpg",
+    6: "/static/images/restaurants/bosphorus-seafood.jpg",
+    7: "/static/images/restaurants/spice-route-indian.jpg",
+    8: "/static/images/restaurants/artisan-pide.jpg",
+}
+
+
+def _detect_image_ext(data: bytes) -> Optional[str]:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def get_restaurant_banner_url(restaurant_id: int, restaurant_name: str = "") -> Optional[str]:
+    for ext in (".jpg", ".png", ".webp"):
+        p = UPLOAD_DIR / f"restaurant_{restaurant_id}{ext}"
+        if p.is_file():
+            return f"/static/uploads/restaurants/{p.name}?v={int(p.stat().st_mtime)}"
+    if (UPLOAD_DIR / f".no_photo_{restaurant_id}").exists():
+        return None
+    return DEFAULT_RESTAURANT_IMAGES.get(restaurant_name) or DEFAULT_RESTAURANT_IMAGES_BY_ID.get(restaurant_id)
+
+
+def _clear_uploaded_banner_files(restaurant_id: int) -> None:
+    for ext in (".jpg", ".png", ".webp"):
+        p = UPLOAD_DIR / f"restaurant_{restaurant_id}{ext}"
+        if p.exists():
+            p.unlink()
+
+
+async def save_restaurant_banner(restaurant_id: int, upload) -> Optional[str]:
+    if not upload or not getattr(upload, "filename", None) or not hasattr(upload, "read"):
+        return None
+    data = await upload.read()
+    if not data:
+        return None
+    if len(data) > MAX_BANNER_BYTES:
+        return "Cover image must be 5 MB or smaller."
+    ext = _detect_image_ext(data)
+    if not ext:
+        return "Cover image must be a valid JPG, PNG, or WEBP file."
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    _clear_uploaded_banner_files(restaurant_id)
+    tombstone = UPLOAD_DIR / f".no_photo_{restaurant_id}"
+    if tombstone.exists():
+        tombstone.unlink()
+    target = UPLOAD_DIR / f"restaurant_{restaurant_id}{ext}"
+    target.write_bytes(data)
+    return None
+
+
+def remove_restaurant_banner(restaurant_id: int) -> None:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    _clear_uploaded_banner_files(restaurant_id)
+    (UPLOAD_DIR / f".no_photo_{restaurant_id}").write_text("removed", encoding="utf-8")
+
+
+def cleanup_restaurant_banner(restaurant_id: int) -> None:
+    _clear_uploaded_banner_files(restaurant_id)
+    tombstone = UPLOAD_DIR / f".no_photo_{restaurant_id}"
+    if tombstone.exists():
+        tombstone.unlink()
 
 DELIVERY_TYPES = ["Platform_carrier", "Restaurant_carrier", "Pick_up"]
 PAYMENT_METHODS = ["Online", "Card at the door", "Cash at the door"]
@@ -562,6 +650,8 @@ def home(
 
     query += " ORDER BY avg_rating DESC, r.name ASC"
     restaurants = fetch_all(query, params)
+    for r in restaurants:
+        r["banner_url"] = get_restaurant_banner_url(r["restaurant_id"], r["name"])
 
     stats = fetch_one(
         """
@@ -613,6 +703,7 @@ def restaurant_detail(
     if not restaurant:
         flash(request, "Restaurant not found.", "error")
         return RedirectResponse("/", status_code=303)
+    restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
     cuisines = fetch_all(
         "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s ORDER BY cuisine_type",
@@ -726,6 +817,7 @@ async def place_order(request: Request, restaurant_id: int):
     if not restaurant:
         flash(request, "Restaurant not found.", "error")
         return RedirectResponse("/", status_code=303)
+    restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
     delivery_address_id = None
     dest_lat, dest_lon = None, None
@@ -1467,6 +1559,8 @@ def manager_dashboard(request: Request):
         """,
         (rid,),
     )
+    if restaurant:
+        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     kpis = fetch_one(
         """
         SELECT
@@ -1501,6 +1595,8 @@ def manager_dashboard(request: Request):
         """,
         (rid,),
     )
+    if restaurant:
+        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     reviews = fetch_all(
         """
         SELECT rev.*, m.first_name, m.last_name
@@ -1512,6 +1608,8 @@ def manager_dashboard(request: Request):
         """,
         (rid,),
     )
+    if restaurant:
+        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     return render(
         request,
         "manager/dashboard.html",
@@ -1593,6 +1691,10 @@ async def manager_restaurant_update(request: Request):
     if not selected_dt:
         selected_dt = ["Platform_carrier"]
 
+    banner_upload = form.get("banner_image")
+    remove_banner = bool(form.get("remove_banner"))
+    banner_err = None
+
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1616,8 +1718,17 @@ async def manager_restaurant_update(request: Request):
                     "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
                     (rid, dt),
                 )
+
+    if remove_banner:
+        remove_restaurant_banner(rid)
+    elif banner_upload and getattr(banner_upload, "filename", None):
+        banner_err = await save_restaurant_banner(rid, banner_upload)
+
     invalidate_current_user(request)
-    flash(request, "Restaurant profile updated.", "success")
+    if banner_err:
+        flash(request, f"Restaurant details saved, but photo upload failed: {banner_err}", "warning")
+    else:
+        flash(request, "Restaurant profile updated.", "success")
     return RedirectResponse("/manager", status_code=303)
 
 
@@ -1632,6 +1743,8 @@ def manager_products(request: Request):
         "SELECT * FROM product WHERE restaurant_id = %s ORDER BY product_id DESC",
         (rid,),
     )
+    if restaurant:
+        restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
     for p in products:
         p["final_price"] = effective_price(p["price"], p["discount_available"], p["discount_percentage"])
     return render(
@@ -2072,6 +2185,8 @@ def admin_restaurants(request: Request):
         ORDER BY r.restaurant_id DESC
         """
     )
+    for r in restaurants:
+        r["banner_url"] = get_restaurant_banner_url(r["restaurant_id"], r["name"])
     return render(
         request,
         "admin/restaurants.html",
@@ -2155,7 +2270,16 @@ async def admin_restaurant_create(request: Request):
                     """,
                     (rid, day),
                 )
-    flash(request, f"Restaurant '{name}' created with address, cuisines, delivery types, and working hours.", "success")
+
+    banner_upload = form.get("banner_image")
+    banner_err = None
+    if banner_upload and getattr(banner_upload, "filename", None):
+        banner_err = await save_restaurant_banner(rid, banner_upload)
+
+    if banner_err:
+        flash(request, f"Restaurant '{name}' created (auto color assigned), but photo failed: {banner_err}", "warning")
+    else:
+        flash(request, f"Restaurant '{name}' created with address, cuisines, delivery types, and working hours.", "success")
     return RedirectResponse("/admin/restaurants", status_code=303)
 
 
@@ -2187,6 +2311,9 @@ async def admin_restaurant_update(request: Request, restaurant_id: int):
         return RedirectResponse("/admin/restaurants", status_code=303)
 
     cuisines = [c.strip() for c in cuisines_raw.split(",") if c.strip()]
+    banner_upload = form.get("banner_image")
+    remove_banner = bool(form.get("remove_banner"))
+    banner_err = None
 
     with get_db() as conn:
         with conn.cursor() as cur:
@@ -2216,7 +2343,14 @@ async def admin_restaurant_update(request: Request, restaurant_id: int):
                             (restaurant_id, dt),
                         )
     if updated:
-        flash(request, f"Restaurant #{restaurant_id} updated.", "success")
+        if remove_banner:
+            remove_restaurant_banner(restaurant_id)
+        elif banner_upload and getattr(banner_upload, "filename", None):
+            banner_err = await save_restaurant_banner(restaurant_id, banner_upload)
+        if banner_err:
+            flash(request, f"Restaurant #{restaurant_id} updated, but photo upload failed: {banner_err}", "warning")
+        else:
+            flash(request, f"Restaurant #{restaurant_id} updated.", "success")
     else:
         flash(request, f"Restaurant #{restaurant_id} not found.", "error")
     return RedirectResponse("/admin/restaurants", status_code=303)
@@ -2246,6 +2380,7 @@ def admin_restaurant_delete(request: Request, restaurant_id: int):
                 """,
                 (addr_id,),
             )
+    cleanup_restaurant_banner(restaurant_id)
     flash(request, f"Restaurant #{restaurant_id} deleted.", "info")
     return RedirectResponse("/admin/restaurants", status_code=303)
 

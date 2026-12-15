@@ -8,7 +8,7 @@
 <div class="card" style="margin-bottom:1.5rem;">
   <div class="card-body">
     <h3 style="margin:0 0 1rem;">Add New Restaurant (INSERT across Address, Restaurant, Cuisines, Delivery Types &amp; Working Hours)</h3>
-    <form method="post" action="/admin/restaurants/create">
+    <form method="post" action="/admin/restaurants/create" enctype="multipart/form-data">
       <div class="form-row">
         <div class="form-group"><label>Restaurant Name</label><input name="name" class="form-control" placeholder="e.g. Bosphorus Seafood" required /></div>
         <div class="form-group"><label>Phone Number (Digits Only)</label><input name="phone_number" type="tel" inputmode="numeric" pattern="[0-9]{10,15}" maxlength="15" oninput="this.value=this.value.replace(/[^0-9]/g,'')" class="form-control" placeholder="03124601100" title="Digits only (10 to 15 digits)" required /></div>
@@ -33,6 +33,10 @@
               </label>
             {% endfor %}
           </div>
+        </div>
+        <div class="form-group">
+          <label>Cover Photo (Optional — auto color if empty)</label>
+          <input name="banner_image" type="file" accept="image/jpeg,image/png,image/webp" class="form-control" />
         </div>
       </div>
       <button type="submit" class="btn btn-primary">+ Add Restaurant</button>
@@ -59,9 +63,14 @@
             <tr>
               <td>#{{ r.restaurant_id }}</td>
               <td>
-                <strong>{{ r.name }}</strong>
-                <div style="font-size:0.8rem;color:var(--muted);">{{ r.street }}, {{ r.neighborhood }}, {{ r.district }}/{{ r.province }}</div>
-                <div style="font-size:0.78rem;color:var(--muted);">{{ r.phone_number }} · {{ r.email }}</div>
+                <div style="display:flex;align-items:center;gap:0.75rem;">
+                  <div class="banner-thumb banner-{{ (r.restaurant_id - 1) % 8 }}"{% if r.banner_url %} style="background-image:url('{{ r.banner_url }}');"{% endif %} title="{% if r.banner_url %}Custom/seeded cover photo{% else %}Auto color banner{% endif %}"></div>
+                  <div>
+                    <strong>{{ r.name }}</strong>
+                    <div style="font-size:0.8rem;color:var(--muted);">{{ r.street }}, {{ r.neighborhood }}, {{ r.district }}/{{ r.province }}</div>
+                    <div style="font-size:0.78rem;color:var(--muted);">{{ r.phone_number }} · {{ r.email }}</div>
+                  </div>
+                </div>
               </td>
               <td style="font-size:0.84rem;">
                 <div><strong>{{ r.cuisine_list }}</strong></div>
@@ -77,7 +86,7 @@
                 </form>
                 <details>
                   <summary>Edit</summary>
-                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/update" style="margin-top:0.6rem;min-width:250px;">
+                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/update" enctype="multipart/form-data" style="margin-top:0.6rem;min-width:250px;">
                     <input type="hidden" name="has_delivery_types_field" value="1" />
                     <div class="form-group"><label>Name</label><input name="name" value="{{ r.name }}" class="form-control" required /></div>
                     <div class="form-group"><label>Phone (Digits Only)</label><input name="phone_number" type="tel" inputmode="numeric" pattern="[0-9]{10,15}" maxlength="15" oninput="this.value=this.value.replace(/[^0-9]/g,'')" value="{{ r.phone_number }}" class="form-control" required /></div>
@@ -94,6 +103,15 @@
                           </label>
                         {% endfor %}
                       </div>
+                    </div>
+                    <div class="form-group">
+                      <label>Cover Photo (JPG/PNG/WEBP, max 5 MB)</label>
+                      <input name="banner_image" type="file" accept="image/jpeg,image/png,image/webp" class="form-control" />
+                      {% if r.banner_url %}
+                        <label style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:500;font-size:0.8rem;margin-top:0.4rem;">
+                          <input type="checkbox" name="remove_banner" value="1" /> Use auto color (remove photo)
+                        </label>
+                      {% endif %}
                     </div>
                     <button type="submit" class="btn btn-dark btn-sm">Save Update</button>
                   </form>

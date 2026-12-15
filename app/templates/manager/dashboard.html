@@ -32,8 +32,8 @@
 
 <div class="card" style="margin-bottom:1.5rem;">
   <div class="card-body">
-    <h3 style="margin:0 0 1rem;">Update Restaurant Details, Cuisines &amp; Delivery Types</h3>
-    <form method="post" action="/manager/restaurant/update">
+    <h3 style="margin:0 0 1rem;">Update Restaurant Details, Cuisines, Delivery Types &amp; Cover Photo</h3>
+    <form method="post" action="/manager/restaurant/update" enctype="multipart/form-data">
       <div class="form-row">
         <div class="form-group">
           <label>Restaurant Name</label>
@@ -67,6 +67,23 @@
               {{ dt | replace('_', ' ') }}
             </label>
           {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Restaurant Cover Photo (JPG/PNG/WEBP, max 5 MB — leave empty to keep current; auto color if none)</label>
+        <div style="display:flex;align-items:center;gap:1rem;flex-wrap:wrap;padding-top:0.25rem;">
+          <div class="banner-thumb banner-{{ (restaurant.restaurant_id - 1) % 8 }}"{% if restaurant.banner_url %} style="background-image:url('{{ restaurant.banner_url }}');"{% endif %}></div>
+          <div style="flex:1;min-width:220px;">
+            <input name="banner_image" type="file" accept="image/jpeg,image/png,image/webp" class="form-control" />
+            {% if restaurant.banner_url %}
+              <label style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:500;font-size:0.84rem;margin-top:0.45rem;">
+                <input type="checkbox" name="remove_banner" value="1" /> Use auto color (remove photo)
+              </label>
+            {% else %}
+              <div style="font-size:0.8rem;color:var(--muted);margin-top:0.35rem;">Currently using automatic color banner. Upload a photo anytime.</div>
+            {% endif %}
+          </div>
         </div>
       </div>
 
