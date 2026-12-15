@@ -44,7 +44,8 @@
       <summary>Show SQL Query</summary>
       <pre class="sql-box">SELECT o.order_id, m.first_name || ' ' || m.last_name AS customer_name,
        r.name AS restaurant_name,
-       COALESCE(a.district || ', ' || a.neighborhood, 'Self Pick-up') AS delivery_location,
+       CASE WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up'
+            ELSE COALESCE(a.district || ', ' || a.neighborhood, 'Address removed') END AS delivery_location,
        o.delivery_type, o.payment_method, o.order_status,
        STRING_AGG(p.product_name || ' (x' || oi.quantity || ')', ', ' ORDER BY p.product_name) AS ordered_products,
        o.total_price
@@ -83,6 +84,8 @@ ORDER BY o.order_date DESC;</pre>
               <td><span class="badge badge-{{ row.order_status | replace(' ', '') }}">{{ row.order_status }}</span></td>
               <td><strong>{{ "%.2f"|format(row.total_price) }} TL</strong></td>
             </tr>
+          {% else %}
+            <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:1.5rem;">No order ledger rows found.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -139,6 +142,8 @@ ORDER BY total_revenue DESC, derived_rating DESC;</pre>
               <td>{{ "%.2f"|format(row.avg_order_value) }} TL</td>
               <td><span class="badge badge-manager">{{ icon('star', 13) }} {{ "%.2f"|format(row.derived_rating) }}</span></td>
             </tr>
+          {% else %}
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:1.5rem;">No restaurants found.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -159,7 +164,11 @@ ORDER BY total_revenue DESC, derived_rating DESC;</pre>
     <details>
       <summary>Show SQL Query</summary>
       <pre class="sql-box">SELECT c.customer_id, m.email, m.first_name || ' ' || m.last_name AS customer_name,
-       COUNT(o.order_id) AS order_count, SUM(o.total_price) AS total_spent
+       COUNT(o.order_id) AS order_count, SUM(o.total_price) AS total_spent,
+       ROUND((
+           SELECT AVG(customer_total)
+           FROM (SELECT SUM(total_price) AS customer_total FROM orders WHERE order_status &lt;&gt; 'Cancelled' GROUP BY customer_id) AS sub_avg
+       ), 2) AS platform_avg_spending
 FROM customer c
 INNER JOIN member m ON c.member_id   = m.member_id
 INNER JOIN orders o ON c.customer_id = o.customer_id
@@ -193,6 +202,8 @@ ORDER BY total_spent DESC;</pre>
               <td><strong style="color:var(--brand);">{{ "%.2f"|format(row.total_spent) }} TL</strong></td>
               <td>{{ "%.2f"|format(row.platform_avg_spending) }} TL</td>
             </tr>
+          {% else %}
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:1.5rem;">No customers above platform average yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -208,7 +219,11 @@ ORDER BY total_spent DESC;</pre>
         <h3 style="margin:0;">PostgreSQL Schema Health — {{ table_stats | length }} Normalized Tables</h3>
         <span style="font-size:0.84rem;color:var(--muted);">Live record count verification (CMPE341 requirement: at least 3 records per table)</span>
       </div>
-      <span class="badge badge-active">ALL 15 TABLES VERIFIED</span>
+      {% if all_tables_ok %}
+        <span class="badge badge-active">ALL {{ table_stats | length }} TABLES VERIFIED (&ge; 3 ROWS)</span>
+      {% else %}
+        <span class="badge badge-inactive">CHECK LOW ROW COUNT TABLES</span>
+      {% endif %}
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:0.65rem;">
       {% for t in table_stats %}

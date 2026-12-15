@@ -36,8 +36,8 @@
                 <div style="font-size:0.86rem;margin-top:0.25rem;">{{ rev.comment or '—' }}</div>
               </td>
               <td>
-                <form method="post" action="/admin/reviews/{{ rev.restaurant_review_id }}/delete" style="margin:0;">
-                  <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Remove review #{{ rev.restaurant_review_id }}?')">Delete</button>
+                <form method="post" action="/admin/reviews/{{ rev.restaurant_review_id }}/delete" data-confirm="Remove review #{{ rev.restaurant_review_id }}?" style="margin:0;">
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                 </form>
               </td>
             </tr>

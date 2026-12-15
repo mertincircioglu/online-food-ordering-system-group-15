@@ -26,7 +26,7 @@
   </div>
   <div class="kpi-card">
     <div class="kpi-label">Derived Average Rating</div>
-    <div class="kpi-value" style="display:flex;align-items:center;gap:0.4rem;">{{ icon('star', 22) }} {{ "%.2f"|format(restaurant.avg_rating) }} <span style="font-size:0.9rem;color:var(--muted);">({{ restaurant.review_count }})</span></div>
+    <div class="kpi-value" style="display:flex;align-items:center;gap:0.4rem;"><span style="color:#f59e0b;display:inline-flex;">{{ icon('star', 22) }}</span> {{ "%.2f"|format(restaurant.avg_rating) }} <span style="font-size:0.9rem;color:var(--muted);">({{ restaurant.review_count }})</span></div>
   </div>
 </div>
 
@@ -45,7 +45,7 @@
         </div>
         <div class="form-group">
           <label>Email</label>
-          <input name="email" type="email" pattern="^[^@\s]+@[^@\s]+\.[^@\s]{2,}$" title="Enter a valid email address" class="form-control" value="{{ restaurant.email }}" required />
+          <input name="email" type="email" pattern="[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" title="Enter a valid email address" class="form-control" value="{{ restaurant.email }}" required />
         </div>
         <div class="form-group">
           <label>Min. Order Amount (TL)</label>

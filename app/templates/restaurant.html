@@ -11,7 +11,7 @@
 <section class="hero hero-single" style="margin-bottom:1.75rem;">
   <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:1.25rem;">
     <div>
-      <span class="hero-pill">{{ cuisines | join(' · ') }}</span>
+      {% if cuisines %}<span class="hero-pill">{{ cuisines | join(' · ') }}</span>{% endif %}
       <h1 style="margin:0.35rem 0 0.5rem;">{{ restaurant.name }}</h1>
       <p style="margin:0;opacity:0.92;font-size:0.94rem;display:flex;align-items:center;gap:0.85rem;flex-wrap:wrap;max-width:none;">
         <span class="meta-item">{{ icon('map-pin', 15) }} {{ restaurant.street }} No:{{ restaurant.building_no or '-' }}, {{ restaurant.neighborhood }}, {{ restaurant.district }}/{{ restaurant.province }}</span>
@@ -53,9 +53,8 @@
   {% for cat in categories %}
     <a href="/restaurants/{{ restaurant.restaurant_id }}?category={{ cat | urlencode }}{% if discount_only %}&discount=1{% endif %}" class="chip {% if selected_category == cat %}active{% endif %}">{{ cat }}</a>
   {% endfor %}
-  <a href="/restaurants/{{ restaurant.restaurant_id }}?{% if selected_category %}category={{ selected_category | urlencode }}&{% endif %}{% if not discount_only %}discount=1{% endif %}"
-     class="chip {% if discount_only %}active{% endif %}"
-     style="{% if not discount_only %}border-color:#86efac;color:#15803d;{% endif %}">
+  <a href="/restaurants/{{ restaurant.restaurant_id }}{% if selected_category %}?category={{ selected_category | urlencode }}{% if not discount_only %}&discount=1{% endif %}{% elif not discount_only %}?discount=1{% endif %}"
+     class="chip {% if discount_only %}active{% else %}chip-discount{% endif %}">
     {{ icon('flame', 15) }} Active Discounts
   </a>
 </div>
@@ -106,6 +105,7 @@
                 max="20"
                 data-price="{{ p.final_price }}"
                 data-name="{{ p.product_name }}"
+                oninput="recalcCart()"
                 onchange="recalcCart()"
               />
               <button type="button" class="qty-btn" aria-label="Increase quantity of {{ p.product_name }}" onclick="changeQty({{ p.product_id }}, 1)">+</button>
@@ -132,9 +132,12 @@
             Select products from the menu to start your order.
           </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:1.18rem;margin-bottom:1.1rem;" class="tabular">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:1.18rem;margin-bottom:0.45rem;" class="tabular">
             <span>Total</span>
             <span id="cartTotal" style="color:var(--brand);">0.00 TL</span>
+          </div>
+          <div id="minOrderNotice" style="font-size:0.82rem;color:var(--muted);margin-bottom:1rem;" class="tabular">
+            Select items above (min. {{ "%.2f"|format(restaurant.min_order_amount) }} TL).
           </div>
 
           {% if user and user.role == 'customer' %}
@@ -173,7 +176,7 @@
               </select>
             </div>
 
-            <button type="submit" class="btn btn-primary btn-block">Place Order</button>
+            <button type="submit" id="placeOrderBtn" class="btn btn-primary btn-block">Place Order</button>
           {% elif user %}
             <div class="soft-box" style="font-size:0.88rem;color:var(--muted);">
               You are signed in as <strong>{{ user.role | upper }}</strong>. Switch to a Customer account to place orders.
@@ -219,6 +222,8 @@
 </section>
 
 <script>
+  const MIN_ORDER_AMOUNT = {{ "%.2f"|format(restaurant.min_order_amount) }};
+
   function changeQty(pid, delta) {
     const input = document.getElementById('qty_' + pid);
     const next = Math.max(0, Math.min(20, (parseInt(input.value, 10) || 0) + delta));
@@ -228,21 +233,61 @@
 
   function recalcCart() {
     const inputs = document.querySelectorAll('.qty-input');
+    const summaryEl = document.getElementById('cartSummary');
+    const totalEl = document.getElementById('cartTotal');
+    const noticeEl = document.getElementById('minOrderNotice');
+    const submitBtn = document.getElementById('placeOrderBtn');
+
     let total = 0;
-    const lines = [];
+    let itemCount = 0;
+    const frag = document.createDocumentFragment();
+
     inputs.forEach(inp => {
-      const qty = parseInt(inp.value, 10) || 0;
+      const qty = Math.max(0, Math.min(20, parseInt(inp.value, 10) || 0));
       const price = parseFloat(inp.dataset.price) || 0;
       if (qty > 0) {
+        itemCount += qty;
         const sub = qty * price;
         total += sub;
-        lines.push(`<div style="display:flex;justify-content:space-between;margin-bottom:0.35rem;color:var(--ink);"><span>${inp.dataset.name} × ${qty}</span><strong class="tabular">${sub.toFixed(2)} TL</strong></div>`);
+
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;margin-bottom:0.35rem;color:var(--ink);';
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = (inp.dataset.name || 'Item') + ' × ' + qty;
+        const priceStrong = document.createElement('strong');
+        priceStrong.className = 'tabular';
+        priceStrong.textContent = sub.toFixed(2) + ' TL';
+        row.appendChild(labelSpan);
+        row.appendChild(priceStrong);
+        frag.appendChild(row);
       }
     });
-    document.getElementById('cartSummary').innerHTML = lines.length
-      ? lines.join('')
-      : 'Select products from the menu to start your order.';
-    document.getElementById('cartTotal').textContent = total.toFixed(2) + ' TL';
+
+    summaryEl.textContent = '';
+    if (itemCount > 0) {
+      summaryEl.appendChild(frag);
+    } else {
+      summaryEl.textContent = 'Select products from the menu to start your order.';
+    }
+    totalEl.textContent = total.toFixed(2) + ' TL';
+
+    if (noticeEl) {
+      if (itemCount === 0) {
+        noticeEl.style.color = 'var(--muted)';
+        noticeEl.textContent = 'Select items above (min. ' + MIN_ORDER_AMOUNT.toFixed(2) + ' TL).';
+      } else if (total + 1e-6 < MIN_ORDER_AMOUNT) {
+        const diff = (MIN_ORDER_AMOUNT - total).toFixed(2);
+        noticeEl.style.color = 'var(--brand)';
+        noticeEl.textContent = 'Add ' + diff + ' TL more to reach minimum order.';
+      } else {
+        noticeEl.style.color = '#15803d';
+        noticeEl.textContent = 'Minimum order met — ready to place order.';
+      }
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = itemCount === 0 || (total + 1e-6 < MIN_ORDER_AMOUNT);
+    }
   }
 
   function toggleAddr() {
@@ -253,5 +298,6 @@
     }
   }
   toggleAddr();
+  recalcCart();
 </script>
 {% endblock %}

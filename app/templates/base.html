@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=5" />
+  <link rel="stylesheet" href="/static/css/style.css?v=6" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -53,7 +53,7 @@
         {% endif %}
         <button type="button" id="themeToggle" class="theme-toggle" aria-label="Toggle Light/Dark Mode" aria-pressed="false" title="Switch Light / Dark Mode">
           <span id="iconMoon">{{ icon('moon', 18) }}</span>
-          <span id="iconSun" style="display:none;">{{ icon('sun', 18) }}</span>
+          <span id="iconSun">{{ icon('sun', 18) }}</span>
         </button>
       </nav>
     </div>
@@ -74,6 +74,80 @@
   </main>
   {% endblock %}
 
+  {% set shown_queries = page_sql_queries if page_sql_queries else (reference_sql or []) %}
+  {% if shown_queries or last_action_sql %}
+  <section class="sql-inspector-wrap" aria-label="PostgreSQL Queries Executed on This Page">
+    <details class="sql-inspector" open>
+      <summary>
+        <span class="meta-item">
+          {{ icon('database', 17) }}
+          <span>PostgreSQL Queries Executed on This Page</span>
+        </span>
+        <span style="display:inline-flex;align-items:center;gap:0.5rem;font-size:0.8rem;color:var(--muted);" class="tabular">
+          {% if last_action_sql %}
+            <span class="badge badge-sql-INSERT">{{ last_action_sql.queries | length }} action SQL</span>
+          {% endif %}
+          {% if page_sql_queries %}
+            <span class="badge badge-neutral">{{ page_sql_queries | length }} page SQL · {{ "%.2f"|format(sql_total_ms) }} ms</span>
+          {% elif reference_sql %}
+            <span class="badge badge-neutral">{{ reference_sql | length }} form SQL reference</span>
+          {% endif %}
+        </span>
+      </summary>
+
+      <div class="sql-inspector-body">
+        {% if last_action_sql %}
+          <div class="sql-action-banner">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <strong style="font-size:0.88rem;color:var(--ink);">
+                Last Submitted Action: <code>{{ last_action_sql.method }} {{ last_action_sql.path }}</code>
+              </strong>
+              <span style="font-size:0.78rem;color:var(--muted);" class="tabular">
+                {{ last_action_sql.queries | length }} queries · {{ "%.2f"|format(last_action_sql.total_ms) }} ms
+              </span>
+            </div>
+            {% for q in last_action_sql.queries %}
+              <div class="sql-query-card">
+                <div class="sql-query-meta">
+                  <div style="display:flex;align-items:center;gap:0.5rem;">
+                    <span class="sql-op-badge badge-sql-{{ q.op }}">{{ q.op }}</span>
+                    <span style="font-size:0.78rem;color:var(--muted);" class="tabular">{{ "%.2f"|format(q.duration_ms) }} ms · {{ q.rowcount }} row(s)</span>
+                  </div>
+                  <button type="button" class="sql-copy-btn">Copy SQL</button>
+                </div>
+                <pre class="sql-box">{{ q.sql }}</pre>
+                {% if q.params %}
+                  <div class="sql-params-line"><strong>Params:</strong> <code>{{ q.params }}</code></div>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% for q in shown_queries %}
+          <div class="sql-query-card">
+            <div class="sql-query-meta">
+              <div style="display:flex;align-items:center;gap:0.5rem;">
+                <span class="sql-op-badge badge-sql-{{ q.op }}">{{ q.op }}</span>
+                {% if page_sql_queries %}
+                  <span style="font-size:0.78rem;color:var(--muted);" class="tabular">#{{ loop.index }} · {{ "%.2f"|format(q.duration_ms) }} ms · {{ q.rowcount }} row(s)</span>
+                {% else %}
+                  <span style="font-size:0.78rem;color:var(--muted);">Executed on form submit</span>
+                {% endif %}
+              </div>
+              <button type="button" class="sql-copy-btn">Copy SQL</button>
+            </div>
+            <pre class="sql-box">{{ q.sql }}</pre>
+            {% if q.params %}
+              <div class="sql-params-line"><strong>Params:</strong> <code>{{ q.params }}</code></div>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </details>
+  </section>
+  {% endif %}
+
   <footer class="footer">
     <div class="footer-inner">
       <span><strong>BiteFlow</strong> — Online Food Ordering System · CMPE341 Database Design &amp; Management (Group 15)</span>
@@ -84,27 +158,45 @@
   <script>
     (function() {
       var btn = document.getElementById('themeToggle');
-      var moon = document.getElementById('iconMoon');
-      var sun = document.getElementById('iconSun');
-      if (!btn) return;
-      function syncIcon() {
-        var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        if (moon) moon.style.display = isDark ? 'none' : 'inline-flex';
-        if (sun) sun.style.display = isDark ? 'inline-flex' : 'none';
-        btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
-        btn.title = isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode';
-      }
-      syncIcon();
-      btn.addEventListener('click', function() {
-        var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        if (isDark) {
-          document.documentElement.removeAttribute('data-theme');
-          try { localStorage.setItem('biteflow_theme', 'light'); } catch (e) {}
-        } else {
-          document.documentElement.setAttribute('data-theme', 'dark');
-          try { localStorage.setItem('biteflow_theme', 'dark'); } catch (e) {}
+      if (btn) {
+        function syncAria() {
+          var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+          btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+          btn.title = isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode';
         }
-        syncIcon();
+        syncAria();
+        btn.addEventListener('click', function() {
+          var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+          if (isDark) {
+            document.documentElement.removeAttribute('data-theme');
+            try { localStorage.setItem('biteflow_theme', 'light'); } catch (e) {}
+          } else {
+            document.documentElement.setAttribute('data-theme', 'dark');
+            try { localStorage.setItem('biteflow_theme', 'dark'); } catch (e) {}
+          }
+          syncAria();
+        });
+      }
+
+      document.addEventListener('click', function(e) {
+        var copyBtn = e.target.closest('.sql-copy-btn');
+        if (!copyBtn) return;
+        var card = copyBtn.closest('.sql-query-card');
+        var pre = card ? card.querySelector('.sql-box') : null;
+        if (!pre || !navigator.clipboard) return;
+        navigator.clipboard.writeText(pre.textContent || '').then(function() {
+          var orig = copyBtn.textContent;
+          copyBtn.textContent = 'Copied!';
+          setTimeout(function() { copyBtn.textContent = orig; }, 1400);
+        }).catch(function() {});
+      });
+
+      document.addEventListener('submit', function(e) {
+        var form = e.target;
+        var msg = form && form.getAttribute ? form.getAttribute('data-confirm') : null;
+        if (msg && !window.confirm(msg)) {
+          e.preventDefault();
+        }
       });
     })();
   </script>

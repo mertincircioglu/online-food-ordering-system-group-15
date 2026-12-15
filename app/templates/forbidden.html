@@ -14,7 +14,9 @@
     </p>
     <div class="inline-actions" style="justify-content:center;">
       <a href="/" class="btn btn-primary">Return to Storefront</a>
-      {% if user.role == 'manager' %}
+      {% if user.role == 'admin' %}
+        <a href="/admin" class="btn btn-secondary">Go to Admin Panel</a>
+      {% elif user.role == 'manager' %}
         <a href="/manager" class="btn btn-secondary">Go to Manager Portal</a>
       {% elif user.role == 'customer' %}
         <a href="/my-orders" class="btn btn-secondary">View My Orders</a>

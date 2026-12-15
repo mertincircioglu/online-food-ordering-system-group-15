@@ -50,11 +50,13 @@
                 </form>
               </td>
               <td>
-                <form method="post" action="/admin/orders/{{ o.order_id }}/delete" style="margin:0;">
-                  <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Delete order #{{ o.order_id }}?')">Delete</button>
+                <form method="post" action="/admin/orders/{{ o.order_id }}/delete" data-confirm="Delete order #{{ o.order_id }}?" style="margin:0;">
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                 </form>
               </td>
             </tr>
+          {% else %}
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">No orders found.</td></tr>
           {% endfor %}
         </tbody>
       </table>

@@ -56,7 +56,7 @@
           {% if o.order_status == 'Order Confirmed' %}
             <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem;">
               <details style="flex:1;min-width:260px;">
-                <summary>Edit Payment Method / Delivery Address</summary>
+                <summary>{% if o.delivery_type == 'Pick_up' %}Edit Payment Method{% else %}Edit Payment Method / Delivery Address{% endif %}</summary>
                 <form method="post" action="/my-orders/{{ o.order_id }}/update" style="margin-top:0.75rem;">
                   <div class="form-row">
                     <div class="form-group">
@@ -84,8 +84,8 @@
                 </form>
               </details>
 
-              <form method="post" action="/my-orders/{{ o.order_id }}/delete" style="margin:0;">
-                <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Cancel and delete Order #{{ o.order_id }}?')">
+              <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel and delete Order #{{ o.order_id }}?" style="margin:0;">
+                <button type="submit" class="btn btn-danger btn-sm">
                   Cancel Order
                 </button>
               </form>
@@ -93,8 +93,8 @@
           {% elif o.can_late_cancel %}
             <div class="danger-box" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
               <span style="font-size:0.86rem;">More than 1 hour has passed since ordering without delivery. Per platform policy, you may cancel this order.</span>
-              <form method="post" action="/my-orders/{{ o.order_id }}/delete" style="margin:0;">
-                <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Cancel delayed Order #{{ o.order_id }}?')">
+              <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel delayed Order #{{ o.order_id }}?" style="margin:0;">
+                <button type="submit" class="btn btn-danger btn-sm">
                   Cancel Delayed Order (&gt;1h)
                 </button>
               </form>
@@ -107,8 +107,8 @@
                     <strong>Your Review:</strong> <span class="badge badge-manager">{{ icon('star', 13) }} {{ o.review_rating }} / 5</span>
                     <span style="margin-left:0.5rem;font-size:0.9rem;">{{ o.review_comment or '' }}</span>
                   </div>
-                  <form method="post" action="/reviews/{{ o.restaurant_review_id }}/delete" style="margin:0;">
-                    <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Delete your review?')">Delete Review</button>
+                  <form method="post" action="/reviews/{{ o.restaurant_review_id }}/delete" data-confirm="Delete your review?" style="margin:0;">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete Review</button>
                   </form>
                 </div>
                 <details style="margin-top:0.55rem;">

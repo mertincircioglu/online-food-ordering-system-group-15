@@ -204,7 +204,7 @@ CREATE INDEX idx_review_restaurant  ON restaurant_review(restaurant_id);
 -- Passwords hashed with bcrypt (cost 12) via pgcrypto
 -- ============================================================================
 
--- 1. Members (11 total: 3 Admins, 4 Restaurant Managers, 4 Customers)
+-- 1. Members (15 total: 3 Admins, 8 Restaurant Managers, 4 Customers)
 INSERT INTO member (email, first_name, middle_name, last_name, password_hash, phone_number) VALUES
 ('admin@biteflow.com',       'System',  NULL,   'Admin',        crypt('admin123',    gen_salt('bf', 12)), '05321000001'),
 ('ops@biteflow.com',         'Deniz',   'Alp',  'Kaya',         crypt('admin123',    gen_salt('bf', 12)), '05321000002'),
@@ -216,7 +216,11 @@ INSERT INTO member (email, first_name, middle_name, last_name, password_hash, ph
 ('customer1@atilim.edu.tr',  'Mert',    NULL,   'Incircioglu',  crypt('customer123', gen_salt('bf', 12)), '05332001001'),
 ('ayse@atilim.edu.tr',       'Ayse',    'Nur',  'Demir',        crypt('customer123', gen_salt('bf', 12)), '05332001002'),
 ('can@atilim.edu.tr',        'Can',     NULL,   'Yilmaz',       crypt('customer123', gen_salt('bf', 12)), '05332001003'),
-('zeynep@atilim.edu.tr',     'Zeynep',  NULL,   'Celik',        crypt('customer123', gen_salt('bf', 12)), '05332001004');
+('zeynep@atilim.edu.tr',     'Zeynep',  NULL,   'Celik',        crypt('customer123', gen_salt('bf', 12)), '05332001004'),
+('manager5@biteflow.com',    'Selin',   NULL,   'Yildiz',       crypt('manager123',  gen_salt('bf', 12)), '05323000005'),
+('manager6@biteflow.com',    'Emre',    NULL,   'Kaptan',       crypt('manager123',  gen_salt('bf', 12)), '05323000006'),
+('manager7@biteflow.com',    'Arjun',   NULL,   'Kapoor',       crypt('manager123',  gen_salt('bf', 12)), '05323000007'),
+('manager8@biteflow.com',    'Yusuf',   NULL,   'Karadeniz',    crypt('manager123',  gen_salt('bf', 12)), '05323000008');
 
 -- 2. Admins (3 records)
 INSERT INTO admin (member_id) VALUES (1), (2), (3);
@@ -239,7 +243,10 @@ INSERT INTO address (address_title, province, district, subdistrict, neighborhoo
 ('Campus Library',     'Ankara', 'Golbasi',     'Incek',        'Kizilcasar',    'Atilim University Rd',  '1',  'A-1', 39.812800, 32.722100, 'Leave at main security gate'),
 ('Home - Turan Gunes', 'Ankara', 'Cankaya',     'Yildiz',       'Hilal',         'Turan Gunes Bulvari',   '6',  '88',  39.878900, 32.866500, 'Ring bell twice'),
 ('Home - Bahceli',     'Ankara', 'Cankaya',     'Bahcelievler', 'Bahcelievler',  '7. Cadde',              '3',  '24',  39.918900, 32.825800, 'Call upon arrival'),
-('Home - Umitkoy',     'Ankara', 'Yenimahalle', 'Umitkoy',      'Umit',          '2494. Sokak',           '2',  '14',  39.899200, 32.700500, 'Next to Galleria');
+('Home - Umitkoy',     'Ankara', 'Yenimahalle', 'Umitkoy',      'Umit',          '2494. Sokak',           '2',  '14',  39.899200, 32.700500, 'Next to Galleria'),
+('Bosphorus Seafood House', 'Ankara', 'Cankaya', 'GOP',          'Gaziosmanpasa', 'Arjantin Caddesi',      'G',  '27',  39.891400, 32.868900, 'Corner garden terrace'),
+('Spice Route Kitchen',     'Ankara', 'Cankaya', 'Cayyolu',      'Umit',          '2432. Cadde',           'G',  '42',  39.889100, 32.694200, 'Street-level dining hall'),
+('Artisan Stone Oven',      'Ankara', 'Golbasi', 'Incek',        'Kizilcasar',    'Sehit Savci Mehmet Selim Kiraz Blv', 'G', '76', 39.816800, 32.728900, 'Across university boulevard');
 
 -- 5. Customer_Address (6 records)
 INSERT INTO customer_address (customer_id, address_id) VALUES
@@ -258,20 +265,27 @@ INSERT INTO customer_payment_info (customer_id, saved_payment_info) VALUES
 (3, 'Troy Card ending in 1104'),
 (4, 'Visa ending in 5590');
 
--- 7. Restaurants (5 records)
+-- 7. Restaurants (8 records)
 INSERT INTO restaurant (address_id, name, phone_number, email, min_order_amount) VALUES
-(1, 'Anatolia Grill House',     '03124601100', 'contact@anatoliagrill.com', 150.00),
-(2, 'Napoli Woodfire Pizzeria', '03124282200', 'hello@napoliwoodfire.com',  180.00),
-(3, 'Smash & Craft Burgers',    '03122153300', 'order@smashcraft.com',      160.00),
-(4, 'Sakura Sushi Bar',         '03124464400', 'info@sakurasushi.com',      250.00),
-(5, 'Green Bowl Kitchen',       '03122405500', 'fresh@greenbowl.com',       120.00);
+(1,  'Anatolia Grill House',           '03124601100', 'contact@anatoliagrill.com',   150.00),
+(2,  'Napoli Woodfire Pizzeria',       '03124282200', 'hello@napoliwoodfire.com',    180.00),
+(3,  'Smash & Craft Burgers',          '03122153300', 'order@smashcraft.com',        160.00),
+(4,  'Sakura Sushi Bar',               '03124464400', 'info@sakurasushi.com',        250.00),
+(5,  'Green Bowl Kitchen',             '03122405500', 'fresh@greenbowl.com',         120.00),
+(11, 'Bosphorus Seafood & Meze',       '03124686600', 'hello@bosphorusseafood.com',  220.00),
+(12, 'Spice Route Indian Kitchen',     '03122357700', 'orders@spiceroute.com',       190.00),
+(13, 'Artisan Pide & Lahmacun Firini', '03124628800', 'contact@artisanpide.com',     130.00);
 
--- 8. Restaurant Managers (4 records)
+-- 8. Restaurant Managers (8 records)
 INSERT INTO restaurant_manager (member_id, restaurant_id) VALUES
-(4, 1),
-(5, 2),
-(6, 3),
-(7, 4);
+(4,  1),
+(5,  2),
+(6,  3),
+(7,  4),
+(12, 5),
+(13, 6),
+(14, 7),
+(15, 8);
 
 -- 9. Restaurant Working Hours (35 records: Mon-Sun for all 5 restaurants)
 INSERT INTO restaurant_working_hours (restaurant_id, day, opening_time, closing_time)
@@ -281,23 +295,29 @@ CROSS JOIN (
     VALUES ('Monday'), ('Tuesday'), ('Wednesday'), ('Thursday'), ('Friday'), ('Saturday'), ('Sunday')
 ) AS d(day);
 
--- 10. Restaurant Delivery Types (12 records)
+-- 10. Restaurant Delivery Types (21 records)
 INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES
 (1, 'Platform_carrier'), (1, 'Restaurant_carrier'), (1, 'Pick_up'),
 (2, 'Platform_carrier'), (2, 'Restaurant_carrier'), (2, 'Pick_up'),
 (3, 'Platform_carrier'), (3, 'Pick_up'),
 (4, 'Platform_carrier'), (4, 'Restaurant_carrier'),
-(5, 'Restaurant_carrier'), (5, 'Pick_up');
+(5, 'Restaurant_carrier'), (5, 'Pick_up'),
+(6, 'Platform_carrier'), (6, 'Restaurant_carrier'), (6, 'Pick_up'),
+(7, 'Platform_carrier'), (7, 'Restaurant_carrier'), (7, 'Pick_up'),
+(8, 'Platform_carrier'), (8, 'Restaurant_carrier'), (8, 'Pick_up');
 
--- 11. Restaurant Cuisines (10 records)
+-- 11. Restaurant Cuisines (16 records)
 INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type) VALUES
 (1, 'Turkish Kebab'), (1, 'Grill & BBQ'),
 (2, 'Italian'),       (2, 'Woodfire Pizza'),
 (3, 'American'),      (3, 'Burgers'),
 (4, 'Japanese'),      (4, 'Sushi'),
-(5, 'Healthy'),       (5, 'Salads & Bowls');
+(5, 'Healthy'),       (5, 'Salads & Bowls'),
+(6, 'Seafood'),       (6, 'Mediterranean'),
+(7, 'Indian'),        (7, 'Curry & Tandoori'),
+(8, 'Turkish Pide'),  (8, 'Bakery & Grill');
 
--- 12. Products (18 records across 5 restaurants & all 4 categories)
+-- 12. Products (58 records across 8 restaurants & all 4 categories)
 INSERT INTO product (restaurant_id, product_name, description, category, price, is_available, discount_available, discount_percentage) VALUES
 (1, 'Adana Kebab',                 'Charcoal-grilled spicy minced lamb with lavash and roasted peppers', 'Main Course', 280.00, TRUE, FALSE, NULL),
 (1, 'Iskender Kebab',              'Sliced doner over pita bread with tomato sauce and melted butter',   'Main Course', 350.00, TRUE, TRUE,  10.00),
@@ -316,7 +336,47 @@ INSERT INTO product (restaurant_id, product_name, description, category, price, 
 (4, 'Matcha Iced Tea',             'Ceremonial grade Japanese green tea served cold over ice',           'Drinks',       95.00, TRUE, FALSE, NULL),
 (5, 'Grilled Chicken Caesar Bowl', 'Herb-grilled chicken breast, romaine, parmesan, sourdough croutons', 'Main Course', 240.00, TRUE, FALSE, NULL),
 (5, 'Cold-Pressed Green Detox',    'Spinach, green apple, cucumber, celery, and fresh ginger',           'Drinks',      110.00, TRUE, FALSE, NULL),
-(5, 'Chia Berry Parfait',          'Organic chia pudding topped with fresh berries and honey granola',   'Sweets',      125.00, TRUE, TRUE,  20.00);
+(5, 'Chia Berry Parfait',          'Organic chia pudding topped with fresh berries and honey granola',   'Sweets',      125.00, TRUE, TRUE,  20.00),
+(1, 'Urfa Kebab',                  'Hand-minced mildly seasoned lamb skewer served with flatbread and sumac onions', 'Main Course', 270.00, TRUE, FALSE, NULL),
+(1, 'Mixed Grill Platter',         'Assorted lamb shish, Adana kebab, chicken wings, and grilled tomatoes',        'Main Course', 440.00, TRUE, FALSE, NULL),
+(1, 'Lahmacun (2 pcs)',            'Stone-baked thin flatbread topped with spiced minced beef and fresh parsley',   'Other',       150.00, TRUE, TRUE,  15.00),
+(1, 'Kunefe with Pistachio',       'Warm shredded kadayif pastry filled with melted cheese and Antep pistachios',  'Sweets',      185.00, TRUE, FALSE, NULL),
+(2, 'Quattro Formaggi',            'Wood-fired pizza with mozzarella, gorgonzola, parmesan, and fontina',          'Main Course', 290.00, TRUE, FALSE, NULL),
+(2, 'Truffle Burrata Pizza',       'San Marzano tomatoes, creamy burrata, arugula, and black truffle drizzle',     'Main Course', 340.00, TRUE, FALSE, NULL),
+(2, 'Garlic Rosemary Focaccia',    'Warm oven-baked sourdough focaccia with extra virgin olive oil and sea salt',  'Other',        95.00, TRUE, TRUE,  15.00),
+(2, 'Panna Cotta Berry Coulis',    'Silky vanilla cream pudding topped with house-simmered forest berries',        'Sweets',      135.00, TRUE, FALSE, NULL),
+(3, 'Crispy Spicy Chicken Burger', 'Buttermilk fried chicken thigh, spicy slaw, pickles, and brioche bun',         'Main Course', 245.00, TRUE, FALSE, NULL),
+(3, 'BBQ Bacon Cheeseburger',      'Double beef patty, smoked beef bacon, aged cheddar, and hickory BBQ glaze',    'Main Course', 320.00, TRUE, FALSE, NULL),
+(3, 'Crispy Onion Rings (8 pcs)',  'Beer-battered golden onion rings with smoky chipotle dip',                   'Other',        95.00, TRUE, FALSE, NULL),
+(3, 'Warm Chocolate Brownie',      'Fudgy Belgian dark chocolate square served with sea salt flakes',              'Sweets',      130.00, TRUE, TRUE,  10.00),
+(4, 'Spicy Tuna Roll (8 pcs)',     'Sashimi-grade yellowfin tuna, cucumber, scallions, and spicy mayo',            'Main Course', 310.00, TRUE, FALSE, NULL),
+(4, 'Dragon Tempura Roll (8 pcs)', 'Crispy shrimp tempura, ripe avocado, tobiko roe, and unagi glaze',             'Main Course', 340.00, TRUE, TRUE,  15.00),
+(4, 'Steamed Edamame with Sea Salt','Tender soybeans steamed fresh and tossed with flaky sea salt',                'Other',       105.00, TRUE, FALSE, NULL),
+(4, 'Mochi Ice Cream Trio',        'Japanese rice dough filled with matcha, mango, and vanilla bean gelato',       'Sweets',      150.00, TRUE, FALSE, NULL),
+(5, 'Mediterranean Falafel Quinoa Bowl', 'Crispy herb falafel, tri-color quinoa, hummus, avocado, and tahini dressing', 'Main Course', 225.00, TRUE, TRUE, 10.00),
+(5, 'Avocado Salmon Poke Bowl',    'Seared salmon, sushi rice, edamame, mango, avocado, and sesame ponzu',         'Main Course', 310.00, TRUE, FALSE, NULL),
+(5, 'Roasted Pumpkin Soup',        'Velvety roasted squash soup finished with toasted pumpkin seeds',              'Other',       115.00, TRUE, FALSE, NULL),
+(5, 'Iced Hibiscus Berry Tea',     'Chilled herbal infusion of hibiscus petals, rosehip, and fresh mint',          'Drinks',       85.00, TRUE, FALSE, NULL),
+(6, 'Grilled Sea Bass (Levrek)',   'Whole Aegean sea bass grilled with lemon, thyme, and roasted baby potatoes',   'Main Course', 390.00, TRUE, FALSE, NULL),
+(6, 'Butter Garlic Shrimp Casserole', 'Clay-pot shrimp baked in garlic herb butter and topped with kashar',        'Main Course', 360.00, TRUE, TRUE,  10.00),
+(6, 'Crispy Calamari Rings',       'Golden fried squid rings served with house tartar sauce and arugula',          'Other',       240.00, TRUE, FALSE, NULL),
+(6, 'Aegean Meze Trio',            'Trio of olive-oil fava, smoky eggplant haydari, and sea beans',              'Other',       195.00, TRUE, FALSE, NULL),
+(6, 'Turnip Juice (Salgam)',       'Traditional chilled fermented black carrot and turnip drink',                'Drinks',       55.00, TRUE, FALSE, NULL),
+(6, 'Sparkling Mineral Water',     'Chilled Uludag sparkling mineral water with fresh lemon wedge',              'Drinks',       40.00, TRUE, FALSE, NULL),
+(6, 'Tahini Halva Souffle',        'Warm oven-baked tahini halva pudding with crushed walnuts',                  'Sweets',      165.00, TRUE, FALSE, NULL),
+(7, 'Butter Chicken (Murgh Makhani)', 'Tandoori chicken simmered in spiced tomato-butter sauce with basmati rice', 'Main Course', 310.00, TRUE, TRUE, 10.00),
+(7, 'Lamb Rogan Josh',             'Slow-braised Kashmiri spiced lamb curry served with steamed saffron rice',     'Main Course', 350.00, TRUE, FALSE, NULL),
+(7, 'Garlic Butter Naan (2 pcs)',  'Tandoor-baked leavened flatbread brushed with roasted garlic and ghee',        'Other',        85.00, TRUE, FALSE, NULL),
+(7, 'Crispy Vegetable Samosa (3 pcs)', 'Golden pastries stuffed with spiced potatoes, peas, and mint chutney',     'Other',       120.00, TRUE, FALSE, NULL),
+(7, 'Mango Lassi',                 'Chilled yogurt smoothie blended with ripe Alphonso mango and cardamom',        'Drinks',       95.00, TRUE, FALSE, NULL),
+(7, 'Iced Masala Chai',            'Spiced black milk tea brewed with cinnamon, ginger, and cloves over ice',      'Drinks',       80.00, TRUE, FALSE, NULL),
+(7, 'Warm Gulab Jamun',            'Soft caramelized milk dumplings steeped in fragrant rose-cardamom syrup',       'Sweets',      135.00, TRUE, FALSE, NULL),
+(8, 'Kusbasili Kasarli Pide',      'Oak-fired crispy pide topped with diced beef tenderloin, peppers, and kashar', 'Main Course', 260.00, TRUE, FALSE, NULL),
+(8, 'Kavurmali Pide',              'Black Sea style stone-baked pide with slow-cooked braised beef and butter',    'Main Course', 295.00, TRUE, TRUE,  10.00),
+(8, 'Crispy Antep Lahmacun (3 pcs)', 'Thin wood-fired garlic-spiced lahmacun served with lemon and sumac greens',  'Other',       210.00, TRUE, FALSE, NULL),
+(8, 'Ezogelin Lentil Soup',        'Slow-simmered red lentil, bulgur, and dried mint soup with toasted bread',     'Other',        90.00, TRUE, FALSE, NULL),
+(8, 'Homemade Ayran',              'Traditional copper-cup frothy yogurt drink lightly salted',                    'Drinks',       45.00, TRUE, FALSE, NULL),
+(8, 'Sutlac (Baked Rice Pudding)', 'Caramelized oven-baked Turkish rice pudding topped with roasted hazelnuts',    'Sweets',      120.00, TRUE, FALSE, NULL);
 
 -- 13. Orders (6 records, including Pick_up with NULL delivery_address_id)
 INSERT INTO orders (restaurant_id, customer_id, delivery_address_id, delivery_type, payment_method, order_date, order_status, estimated_delivery_time, total_price) VALUES

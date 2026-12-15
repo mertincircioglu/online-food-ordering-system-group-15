@@ -12,7 +12,7 @@
       <div class="form-row">
         <div class="form-group"><label>Restaurant Name</label><input name="name" class="form-control" placeholder="e.g. Bosphorus Seafood" required /></div>
         <div class="form-group"><label>Phone Number (Digits Only)</label><input name="phone_number" type="tel" inputmode="numeric" pattern="[0-9]{10,15}" maxlength="15" oninput="this.value=this.value.replace(/[^0-9]/g,'')" class="form-control" placeholder="03124601100" title="Digits only (10 to 15 digits)" required /></div>
-        <div class="form-group"><label>Email</label><input name="email" type="email" pattern="^[^@\s]+@[^@\s]+\.[^@\s]{2,}$" title="Enter a valid email address" class="form-control" placeholder="info@restaurant.com" required /></div>
+        <div class="form-group"><label>Email</label><input name="email" type="email" pattern="[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" title="Enter a valid email address" class="form-control" placeholder="info@restaurant.com" required /></div>
         <div class="form-group"><label>Min. Order (TL)</label><input name="min_order_amount" type="number" step="0.01" min="0" value="150.00" class="form-control" required /></div>
       </div>
       <div class="form-row">
@@ -69,24 +69,39 @@
               </td>
               <td>
                 <strong>{{ "%.2f"|format(r.min_order_amount) }} TL</strong>
-                <div style="font-size:0.82rem;color:#ea580c;font-weight:700;">★ {{ "%.1f"|format(r.derived_rating) }}</div>
+                <div style="font-size:0.82rem;color:var(--brand);font-weight:700;">★ {{ "%.1f"|format(r.derived_rating) }}</div>
               </td>
               <td>
-                <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/delete" style="margin:0 0 0.45rem;">
-                  <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Delete restaurant {{ r.name }}?')">Delete</button>
+                <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/delete" data-confirm="Delete restaurant {{ r.name }}?" style="margin:0 0 0.45rem;">
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                 </form>
                 <details>
                   <summary>Edit</summary>
-                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/update" style="margin-top:0.6rem;min-width:240px;">
+                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/update" style="margin-top:0.6rem;min-width:250px;">
+                    <input type="hidden" name="has_delivery_types_field" value="1" />
                     <div class="form-group"><label>Name</label><input name="name" value="{{ r.name }}" class="form-control" required /></div>
                     <div class="form-group"><label>Phone (Digits Only)</label><input name="phone_number" type="tel" inputmode="numeric" pattern="[0-9]{10,15}" maxlength="15" oninput="this.value=this.value.replace(/[^0-9]/g,'')" value="{{ r.phone_number }}" class="form-control" required /></div>
-                    <div class="form-group"><label>Email</label><input name="email" type="email" pattern="^[^@\s]+@[^@\s]+\.[^@\s]{2,}$" value="{{ r.email }}" class="form-control" required /></div>
-                    <div class="form-group"><label>Min Order</label><input name="min_order_amount" type="number" step="0.01" value="{{ r.min_order_amount }}" class="form-control" required /></div>
+                    <div class="form-group"><label>Email</label><input name="email" type="email" pattern="[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" value="{{ r.email }}" class="form-control" required /></div>
+                    <div class="form-group"><label>Min Order</label><input name="min_order_amount" type="number" step="0.01" min="0" value="{{ r.min_order_amount }}" class="form-control" required /></div>
+                    <div class="form-group"><label>Cuisines (comma-separated)</label><input name="cuisines" value="{{ r.cuisine_list }}" class="form-control" /></div>
+                    <div class="form-group">
+                      <label>Delivery Types</label>
+                      <div style="display:flex;gap:0.7rem;flex-wrap:wrap;font-size:0.82rem;">
+                        {% set r_dts = r.delivery_list.split(', ') if r.delivery_list else [] %}
+                        {% for dt in delivery_types %}
+                          <label style="display:inline-flex;align-items:center;gap:0.3rem;font-weight:500;">
+                            <input type="checkbox" name="delivery_types" value="{{ dt }}" {% if dt in r_dts %}checked{% endif %} /> {{ dt | replace('_', ' ') }}
+                          </label>
+                        {% endfor %}
+                      </div>
+                    </div>
                     <button type="submit" class="btn btn-dark btn-sm">Save Update</button>
                   </form>
                 </details>
               </td>
             </tr>
+          {% else %}
+            <tr><td colspan="5" style="text-align:center;color:var(--muted);padding:2rem;">No restaurants found.</td></tr>
           {% endfor %}
         </tbody>
       </table>

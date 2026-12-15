@@ -1,6 +1,7 @@
 import math
 import os
 import re
+import secrets
 import time
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -13,11 +14,48 @@ from fastapi.templating import Jinja2Templates
 from psycopg2 import errors as pg_errors
 from starlette.middleware.sessions import SessionMiddleware
 
-from auth import flash, get_current_user, hash_password, pop_flashes, verify_password
-from db import execute_query, fetch_all, fetch_one, get_db
+from auth import flash, get_current_user, hash_password, invalidate_current_user, pop_flashes, verify_password
+from db import clear_sql_log, execute_query, fetch_all, fetch_one, get_db, get_sql_log, start_sql_log
 
 app = FastAPI(title="BiteFlow - Online Food Ordering System (Group 15)")
 
+# Bounded cache carrying executed POST SQL across 303 redirects (avoids bloating session cookie)
+_redirect_sql_cache: dict[str, tuple[float, str, str, list]] = {}
+_SQL_CACHE_TTL_SECONDS = 120
+_SQL_CACHE_MAX_ENTRIES = 200
+
+
+def _prune_sql_cache():
+    now = time.time()
+    expired = [k for k, (ts, _, _, _) in _redirect_sql_cache.items() if now - ts > _SQL_CACHE_TTL_SECONDS]
+    for k in expired:
+        _redirect_sql_cache.pop(k, None)
+    while len(_redirect_sql_cache) > _SQL_CACHE_MAX_ENTRIES:
+        oldest_key = next(iter(_redirect_sql_cache))
+        _redirect_sql_cache.pop(oldest_key, None)
+
+
+@app.middleware("http")
+async def sql_logging_and_security_middleware(request: Request, call_next):
+    queries = start_sql_log()
+    try:
+        response = await call_next(request)
+        if request.method == "POST" and response.status_code in (301, 302, 303, 307) and queries:
+            _prune_sql_cache()
+            token = secrets.token_urlsafe(12)
+            _redirect_sql_cache[token] = (time.time(), request.method, request.url.path, list(queries))
+            request.session["_last_sql_token"] = token
+    finally:
+        clear_sql_log()
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    return response
+
+
+# Registered AFTER @app.middleware("http") so SessionMiddleware runs outermost and request.session is active inside it.
 app.add_middleware(
     SessionMiddleware,
     secret_key=os.getenv("SECRET_KEY", "biteflow-cmpe341-group15-secret-key-2026"),
@@ -25,16 +63,6 @@ app.add_middleware(
     https_only=os.getenv("COOKIE_SECURE", "false").lower() == "true",
     max_age=60 * 60 * 12,
 )
-
-
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-    return response
 
 
 # Simple in-memory login rate limiter (brute-force protection)
@@ -72,9 +100,11 @@ PAYMENT_METHODS = ["Online", "Card at the door", "Cash at the door"]
 ORDER_STATUSES = ["Order Confirmed", "Preparing", "On the way", "Delivered", "Cancelled"]
 PRODUCT_CATEGORIES = ["Main Course", "Drinks", "Sweets", "Other"]
 DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+GENDERS = ["Male", "Female", "Other", "Prefer not to say"]
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 PHONE_RE = re.compile(r"^[0-9]{10,15}$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 def is_valid_email(value: str) -> bool:
@@ -85,6 +115,10 @@ def is_valid_phone(value: str) -> bool:
     return bool(PHONE_RE.fullmatch(value.strip()))
 
 
+def is_valid_time(value: str) -> bool:
+    return bool(TIME_RE.fullmatch(value.strip()))
+
+
 def safe_decimal(value, default=None):
     try:
         return Decimal(str(value).strip())
@@ -92,11 +126,50 @@ def safe_decimal(value, default=None):
         return default
 
 
+def parse_discount_fields(discount_available, discount_percentage: str, price: Decimal, auto_enable_on_value: bool = False):
+    pct_raw = (discount_percentage or "").strip()
+    disc_flag = bool(discount_available)
+    if not disc_flag and auto_enable_on_value and pct_raw:
+        disc_flag = True
+    if not disc_flag:
+        return False, None, None
+    if not pct_raw:
+        return False, None, "Please enter a discount percentage (1 to 90), or uncheck Enable Discount."
+    disc_pct = safe_decimal(pct_raw)
+    if disc_pct is None or disc_pct <= 0 or disc_pct > 90:
+        return False, None, "Discount percentage must be greater than 0 and at most 90."
+    if effective_price(price, True, disc_pct) <= Decimal("0.00"):
+        return False, None, "Final discounted price must be at least 0.01 TL."
+    return True, disc_pct, None
+
+
 def render(request: Request, template_name: str, context: dict = None, status_code: int = 200):
+    user = get_current_user(request)
+    flashes = pop_flashes(request)
+
+    last_action_sql = None
+    token = request.session.pop("_last_sql_token", None)
+    if token:
+        cached = _redirect_sql_cache.pop(token, None)
+        if cached:
+            _, method, path, post_queries = cached
+            last_action_sql = {
+                "method": method,
+                "path": path,
+                "queries": post_queries,
+                "total_ms": round(sum(q["duration_ms"] for q in post_queries), 2),
+            }
+
+    page_sql_queries = list(get_sql_log())
+    sql_total_ms = round(sum(q["duration_ms"] for q in page_sql_queries), 2)
+
     ctx = {
         "request": request,
-        "user": get_current_user(request),
-        "flashes": pop_flashes(request),
+        "user": user,
+        "flashes": flashes,
+        "page_sql_queries": page_sql_queries,
+        "last_action_sql": last_action_sql,
+        "sql_total_ms": sql_total_ms,
     }
     if context:
         ctx.update(context)
@@ -167,7 +240,7 @@ def estimate_delivery_minutes(lat1, lon1, lat2, lon2, delivery_type: str) -> int
     p1, p2 = math.radians(float(lat1)), math.radians(float(lat2))
     dp = math.radians(float(lat2) - float(lat1))
     dl = math.radians(float(lon2) - float(lon1))
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    a = min(1.0, max(0.0, math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2))
     dist_km = 2 * r_km * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     # 15 min prep + ~3 min per km
     return max(15, min(75, int(round(15 + dist_km * 3))))
@@ -189,7 +262,34 @@ def health():
 def login_page(request: Request):
     if get_current_user(request):
         return RedirectResponse("/", status_code=303)
-    return render(request, "login.html")
+    return render(
+        request,
+        "login.html",
+        {
+            "reference_sql": [
+                {
+                    "op": "SELECT",
+                    "sql": (
+                        "SELECT m.member_id, m.email, m.first_name, m.last_name, m.password_hash, m.is_banned,\n"
+                        "       CASE\n"
+                        "           WHEN a.admin_id IS NOT NULL THEN 'admin'\n"
+                        "           WHEN rm.manager_id IS NOT NULL THEN 'manager'\n"
+                        "           WHEN c.customer_id IS NOT NULL THEN 'customer'\n"
+                        "           ELSE 'member'\n"
+                        "       END AS role\n"
+                        "FROM member m\n"
+                        "LEFT JOIN admin a               ON m.member_id = a.member_id\n"
+                        "LEFT JOIN restaurant_manager rm ON m.member_id = rm.member_id\n"
+                        "LEFT JOIN customer c            ON m.member_id = c.member_id\n"
+                        "WHERE LOWER(m.email) = $1; -- Executed on POST /login"
+                    ),
+                    "params": "",
+                    "duration_ms": 0.0,
+                    "rowcount": 0,
+                }
+            ]
+        },
+    )
 
 
 @app.post("/login")
@@ -209,11 +309,13 @@ def login_submit(
                CASE
                    WHEN a.admin_id IS NOT NULL THEN 'admin'
                    WHEN rm.manager_id IS NOT NULL THEN 'manager'
-                   ELSE 'customer'
+                   WHEN c.customer_id IS NOT NULL THEN 'customer'
+                   ELSE 'member'
                END AS role
         FROM member m
         LEFT JOIN admin a               ON m.member_id = a.member_id
         LEFT JOIN restaurant_manager rm ON m.member_id = rm.member_id
+        LEFT JOIN customer c            ON m.member_id = c.member_id
         WHERE LOWER(m.email) = %s
         """,
         (email.strip().lower(),),
@@ -229,6 +331,7 @@ def login_submit(
 
     _clear_failed_logins(ip)
     request.session["member_id"] = member["member_id"]
+    invalidate_current_user(request)
     flash(request, f"Welcome back, {member['first_name']} {member['last_name']}!", "success")
     if member["role"] == "admin":
         return RedirectResponse("/admin", status_code=303)
@@ -241,7 +344,28 @@ def login_submit(
 def register_page(request: Request):
     if get_current_user(request):
         return RedirectResponse("/", status_code=303)
-    return render(request, "register.html")
+    return render(
+        request,
+        "register.html",
+        {
+            "reference_sql": [
+                {
+                    "op": "INSERT",
+                    "sql": (
+                        "INSERT INTO member (email, first_name, middle_name, last_name, password_hash, phone_number)\n"
+                        "VALUES ($1, $2, $3, $4, $5, $6) RETURNING member_id;\n"
+                        "INSERT INTO customer (member_id, gender) VALUES ($1, $2) RETURNING customer_id;\n"
+                        "INSERT INTO address (address_title, province, district, subdistrict, neighborhood, street, latitude, longitude)\n"
+                        "VALUES ('Home', $1, $2, $3, $4, $5, 39.900000, 32.850000) RETURNING address_id;\n"
+                        "INSERT INTO customer_address (customer_id, address_id) VALUES ($1, $2); -- Executed on POST /register"
+                    ),
+                    "params": "",
+                    "duration_ms": 0.0,
+                    "rowcount": 0,
+                }
+            ]
+        },
+    )
 
 
 @app.post("/register")
@@ -262,11 +386,24 @@ def register_submit(
 ):
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
+    fname = first_name.strip()
+    lname = last_name.strip()
+    prov, dist, sub, neigh, st = province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()
+
+    if not fname or not lname:
+        flash(request, "First name and last name are required.", "error")
+        return RedirectResponse("/register", status_code=303)
     if not is_valid_email(email_clean):
         flash(request, "Please enter a valid email address (e.g. name@example.com).", "error")
         return RedirectResponse("/register", status_code=303)
     if not is_valid_phone(phone_clean):
         flash(request, "Phone number must contain digits only (10 to 15 digits, e.g. 05321234567).", "error")
+        return RedirectResponse("/register", status_code=303)
+    if gender not in GENDERS:
+        flash(request, "Please select a valid gender option.", "error")
+        return RedirectResponse("/register", status_code=303)
+    if not all([prov, dist, sub, neigh, st]):
+        flash(request, "All address fields are required.", "error")
         return RedirectResponse("/register", status_code=303)
     if len(password) < 6:
         flash(request, "Password must be at least 6 characters long.", "error")
@@ -284,11 +421,11 @@ def register_submit(
                     """,
                     (
                         email_clean,
-                        first_name.strip(),
+                        fname,
                         middle_name.strip() or None,
-                        last_name.strip(),
+                        lname,
                         pw_hash,
-                        phone_number.strip(),
+                        phone_clean,
                     ),
                 )
                 member_id = cur.fetchone()["member_id"]
@@ -305,7 +442,7 @@ def register_submit(
                     VALUES ('Home', %s, %s, %s, %s, %s, 39.900000, 32.850000)
                     RETURNING address_id
                     """,
-                    (province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()),
+                    (prov, dist, sub, neigh, st),
                 )
                 address_id = cur.fetchone()["address_id"]
 
@@ -316,8 +453,12 @@ def register_submit(
     except pg_errors.UniqueViolation:
         flash(request, "An account with this email already exists.", "error")
         return RedirectResponse("/register", status_code=303)
+    except (pg_errors.CheckViolation, pg_errors.StringDataRightTruncation):
+        flash(request, "Please check input lengths and formatting and try again.", "error")
+        return RedirectResponse("/register", status_code=303)
 
     request.session["member_id"] = member_id
+    invalidate_current_user(request)
     flash(request, "Customer account created! Welcome to BiteFlow.", "success")
     return RedirectResponse("/", status_code=303)
 
@@ -325,6 +466,7 @@ def register_submit(
 @app.post("/logout")
 def logout(request: Request):
     request.session.clear()
+    invalidate_current_user(request)
     flash(request, "You have been signed out.", "info")
     return RedirectResponse("/login", status_code=303)
 
@@ -551,7 +693,8 @@ async def place_order(request: Request, restaurant_id: int):
     raw_addr_id = str(form.get("delivery_address_id", "")).strip()
 
     if payment_method not in PAYMENT_METHODS:
-        payment_method = "Online"
+        flash(request, "Please select a valid payment method.", "error")
+        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
 
     valid_dt = fetch_one(
         "SELECT 1 FROM restaurant_delivery_type WHERE restaurant_id = %s AND delivery_type = %s",
@@ -595,48 +738,52 @@ async def place_order(request: Request, restaurant_id: int):
         delivery_address_id = addr["address_id"]
         dest_lat, dest_lon = addr["latitude"], addr["longitude"]
 
-    selected = []
+    qty_by_pid: dict[int, int] = {}
     for key, val in form.items():
         if key.startswith("qty_"):
             try:
                 pid = int(key.replace("qty_", ""))
                 qty = int(val)
                 if qty > 0:
-                    selected.append((pid, qty))
+                    qty_by_pid[pid] = min(20, qty_by_pid.get(pid, 0) + qty)
             except ValueError:
                 continue
 
-    if not selected:
+    if not qty_by_pid:
         flash(request, "Please select at least one product before placing an order.", "warning")
         return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
 
-    pids = [s[0] for s in selected]
+    pids = list(qty_by_pid.keys())
     db_products = fetch_all(
         """
-        SELECT product_id, price, discount_available, discount_percentage
+        SELECT product_id, product_name, price, discount_available, discount_percentage
         FROM product
         WHERE restaurant_id = %s AND is_available = TRUE AND product_id = ANY(%s)
         """,
         (restaurant_id, pids),
     )
     prod_map = {
-        row["product_id"]: effective_price(
-            row["price"], row["discount_available"], row["discount_percentage"]
+        row["product_id"]: (
+            row["product_name"],
+            effective_price(row["price"], row["discount_available"], row["discount_percentage"]),
         )
         for row in db_products
     }
 
+    missing_pids = [pid for pid in pids if pid not in prod_map]
+    if missing_pids:
+        flash(request, "One or more selected products are no longer available. Please refresh your order.", "error")
+        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
+
     line_items = []
     total_price = Decimal("0.00")
-    for pid, qty in selected:
-        if pid in prod_map:
-            uprice = prod_map[pid]
-            total_price += uprice * qty
-            line_items.append((pid, uprice, qty))
-
-    if not line_items:
-        flash(request, "Selected products are unavailable.", "error")
-        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
+    for pid, qty in qty_by_pid.items():
+        _, uprice = prod_map[pid]
+        if uprice <= Decimal("0.00"):
+            flash(request, "Invalid product price detected. Please contact support.", "error")
+            return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
+        total_price += uprice * qty
+        line_items.append((pid, uprice, qty))
 
     if total_price < restaurant["min_order_amount"]:
         flash(
@@ -702,11 +849,14 @@ def my_orders(request: Request):
         SELECT
             o.*,
             r.name AS restaurant_name,
-            COALESCE(
-                a.address_title || ' — ' || a.district || ', ' || a.neighborhood || ', ' || a.street,
-                a.district || ', ' || a.neighborhood || ', ' || a.street,
-                'Self Pick-up at Restaurant'
-            ) AS delivery_location,
+            CASE
+                WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up at Restaurant'
+                ELSE COALESCE(
+                    a.address_title || ' — ' || a.district || ', ' || a.neighborhood || ', ' || a.street,
+                    a.district || ', ' || a.neighborhood || ', ' || a.street,
+                    'Address removed'
+                )
+            END AS delivery_location,
             STRING_AGG(p.product_name || ' × ' || oi.quantity, ', ' ORDER BY p.product_name) AS items_summary,
             rev.restaurant_review_id,
             rev.rating  AS review_rating,
@@ -759,15 +909,60 @@ def update_my_order(
     if blocked:
         return blocked
 
-    addr_val = int(delivery_address_id) if delivery_address_id.isdigit() else None
+    payment_clean = payment_method.strip()
+    if payment_clean not in PAYMENT_METHODS:
+        flash(request, "Please select a valid payment method.", "error")
+        return RedirectResponse("/my-orders", status_code=303)
+
+    order_row = fetch_one(
+        """
+        SELECT o.order_id, o.delivery_type, o.delivery_address_id, o.estimated_delivery_time,
+               ra.latitude AS rest_lat, ra.longitude AS rest_lon
+        FROM orders o
+        INNER JOIN restaurant r ON o.restaurant_id = r.restaurant_id
+        INNER JOIN address ra ON r.address_id = ra.address_id
+        WHERE o.order_id = %s AND o.customer_id = %s AND o.order_status = 'Order Confirmed'
+        """,
+        (order_id, user["customer_id"]),
+    )
+    if not order_row:
+        flash(request, "Only orders in 'Order Confirmed' status can be edited.", "warning")
+        return RedirectResponse("/my-orders", status_code=303)
+
+    new_addr_id = order_row["delivery_address_id"]
+    new_eta = order_row["estimated_delivery_time"]
+    if order_row["delivery_type"] == "Pick_up":
+        new_addr_id = None
+    elif delivery_address_id.strip():
+        if not delivery_address_id.strip().isdigit():
+            flash(request, "Invalid delivery address selected.", "error")
+            return RedirectResponse("/my-orders", status_code=303)
+        addr = fetch_one(
+            """
+            SELECT a.address_id, a.latitude, a.longitude
+            FROM address a
+            INNER JOIN customer_address ca ON a.address_id = ca.address_id
+            WHERE ca.customer_id = %s AND a.address_id = %s
+            """,
+            (user["customer_id"], int(delivery_address_id.strip())),
+        )
+        if not addr:
+            flash(request, "Selected delivery address was not found in your saved addresses.", "error")
+            return RedirectResponse("/my-orders", status_code=303)
+        new_addr_id = addr["address_id"]
+        new_eta = estimate_delivery_minutes(
+            order_row["rest_lat"], order_row["rest_lon"], addr["latitude"], addr["longitude"], order_row["delivery_type"]
+        )
+
     updated = execute_query(
         """
         UPDATE orders
         SET payment_method = %s,
-            delivery_address_id = CASE WHEN delivery_type = 'Pick_up' THEN NULL ELSE COALESCE(%s, delivery_address_id) END
+            delivery_address_id = %s,
+            estimated_delivery_time = %s
         WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed'
         """,
-        (payment_method, addr_val, order_id, user["customer_id"]),
+        (payment_clean, new_addr_id, new_eta, order_id, user["customer_id"]),
     )
     if updated:
         flash(request, f"Order #{order_id} updated.", "success")
@@ -830,6 +1025,10 @@ def create_order_review(
     if blocked:
         return blocked
 
+    if rating < 1 or rating > 5:
+        flash(request, "Rating must be between 1 and 5 stars.", "error")
+        return RedirectResponse("/my-orders", status_code=303)
+
     order = fetch_one(
         """
         SELECT order_id, restaurant_id, order_status
@@ -866,6 +1065,10 @@ def update_review(
     user, blocked = require_customer(request)
     if blocked:
         return blocked
+
+    if rating < 1 or rating > 5:
+        flash(request, "Rating must be between 1 and 5 stars.", "error")
+        return RedirectResponse("/my-orders", status_code=303)
 
     updated = execute_query(
         """
@@ -952,11 +1155,19 @@ def profile_update(
 
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
+    fname = first_name.strip()
+    lname = last_name.strip()
+    if not fname or not lname:
+        flash(request, "First name and last name cannot be empty.", "error")
+        return RedirectResponse("/profile", status_code=303)
     if not is_valid_email(email_clean):
         flash(request, "Please enter a valid email address (e.g. name@example.com).", "error")
         return RedirectResponse("/profile", status_code=303)
     if not is_valid_phone(phone_clean):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
+        return RedirectResponse("/profile", status_code=303)
+    if user["customer_id"] and gender is not None and gender not in GENDERS:
+        flash(request, "Please select a valid gender option.", "error")
         return RedirectResponse("/profile", status_code=303)
 
     try:
@@ -968,16 +1179,19 @@ def profile_update(
                     SET email = %s, first_name = %s, middle_name = %s, last_name = %s, phone_number = %s
                     WHERE member_id = %s
                     """,
-                    (email_clean, first_name.strip(), middle_name.strip() or None, last_name.strip(), phone_clean, user["member_id"]),
+                    (email_clean, fname, middle_name.strip() or None, lname, phone_clean, user["member_id"]),
                 )
                 if user["customer_id"] and gender:
                     cur.execute(
                         "UPDATE customer SET gender = %s WHERE customer_id = %s",
                         (gender, user["customer_id"]),
                     )
+        invalidate_current_user(request)
         flash(request, "Account information updated.", "success")
     except pg_errors.UniqueViolation:
         flash(request, "That email address is already used by another account.", "error")
+    except (pg_errors.CheckViolation, pg_errors.StringDataRightTruncation):
+        flash(request, "Please check input lengths and formatting.", "error")
     return RedirectResponse("/profile", status_code=303)
 
 
@@ -1030,6 +1244,11 @@ def customer_address_create(
     if blocked:
         return blocked
 
+    prov, dist, sub, neigh, st = province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()
+    if not all([prov, dist, sub, neigh, st]):
+        flash(request, "Province, district, subdistrict, neighborhood, and street are required.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1043,11 +1262,11 @@ def customer_address_create(
                 """,
                 (
                     address_title.strip() or None,
-                    province.strip(),
-                    district.strip(),
-                    subdistrict.strip(),
-                    neighborhood.strip(),
-                    street.strip(),
+                    prov,
+                    dist,
+                    sub,
+                    neigh,
+                    st,
                     floor.strip() or None,
                     building_no.strip() or None,
                     latitude,
@@ -1082,6 +1301,11 @@ def customer_address_update(
     if blocked:
         return blocked
 
+    prov, dist, sub, neigh, st = province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()
+    if not all([prov, dist, sub, neigh, st]):
+        flash(request, "Province, district, subdistrict, neighborhood, and street cannot be empty.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
     owns = fetch_one(
         "SELECT 1 FROM customer_address WHERE customer_id = %s AND address_id = %s",
         (user["customer_id"], address_id),
@@ -1090,26 +1314,69 @@ def customer_address_update(
         flash(request, "You cannot edit this address.", "error")
         return RedirectResponse("/profile", status_code=303)
 
-    execute_query(
+    # Do not mutate an address in-place if it is shared with another customer or referenced by orders
+    shared_or_used = fetch_one(
         """
-        UPDATE address
-        SET address_title = %s, province = %s, district = %s, subdistrict = %s,
-            neighborhood = %s, street = %s, floor = %s, building_no = %s, details = %s
-        WHERE address_id = %s
+        SELECT
+            EXISTS(SELECT 1 FROM customer_address WHERE address_id = %s AND customer_id <> %s) AS other_customer,
+            EXISTS(SELECT 1 FROM orders WHERE delivery_address_id = %s) AS used_in_orders,
+            EXISTS(SELECT 1 FROM restaurant WHERE address_id = %s) AS is_restaurant
         """,
-        (
-            address_title.strip() or None,
-            province.strip(),
-            district.strip(),
-            subdistrict.strip(),
-            neighborhood.strip(),
-            street.strip(),
-            floor.strip() or None,
-            building_no.strip() or None,
-            details.strip() or None,
-            address_id,
-        ),
+        (address_id, user["customer_id"], address_id, address_id),
     )
+
+    if shared_or_used and (shared_or_used["other_customer"] or shared_or_used["used_in_orders"] or shared_or_used["is_restaurant"]):
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO address (
+                        address_title, province, district, subdistrict, neighborhood,
+                        street, floor, building_no, latitude, longitude, details
+                    )
+                    SELECT %s, %s, %s, %s, %s, %s, %s, %s, latitude, longitude, %s
+                    FROM address WHERE address_id = %s
+                    RETURNING address_id
+                    """,
+                    (
+                        address_title.strip() or None,
+                        prov,
+                        dist,
+                        sub,
+                        neigh,
+                        st,
+                        floor.strip() or None,
+                        building_no.strip() or None,
+                        details.strip() or None,
+                        address_id,
+                    ),
+                )
+                new_aid = cur.fetchone()["address_id"]
+                cur.execute(
+                    "UPDATE customer_address SET address_id = %s WHERE customer_id = %s AND address_id = %s",
+                    (new_aid, user["customer_id"], address_id),
+                )
+    else:
+        execute_query(
+            """
+            UPDATE address
+            SET address_title = %s, province = %s, district = %s, subdistrict = %s,
+                neighborhood = %s, street = %s, floor = %s, building_no = %s, details = %s
+            WHERE address_id = %s
+            """,
+            (
+                address_title.strip() or None,
+                prov,
+                dist,
+                sub,
+                neigh,
+                st,
+                floor.strip() or None,
+                building_no.strip() or None,
+                details.strip() or None,
+                address_id,
+            ),
+        )
     flash(request, "Saved delivery address updated.", "success")
     return RedirectResponse("/profile", status_code=303)
 
@@ -1120,11 +1387,14 @@ def customer_address_delete(request: Request, address_id: int):
     if blocked:
         return blocked
 
-    execute_query(
+    deleted = execute_query(
         "DELETE FROM customer_address WHERE customer_id = %s AND address_id = %s",
         (user["customer_id"], address_id),
     )
-    flash(request, "Saved address removed from your account.", "info")
+    if deleted:
+        flash(request, "Saved address removed from your account.", "info")
+    else:
+        flash(request, "Address not found on your account.", "warning")
     return RedirectResponse("/profile", status_code=303)
 
 
@@ -1134,9 +1404,14 @@ def customer_payment_create(request: Request, saved_payment_info: str = Form(...
     if blocked:
         return blocked
 
+    info_clean = saved_payment_info.strip()
+    if not info_clean:
+        flash(request, "Payment method label cannot be empty.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
     execute_query(
         "INSERT INTO customer_payment_info (customer_id, saved_payment_info) VALUES (%s, %s)",
-        (user["customer_id"], saved_payment_info.strip()),
+        (user["customer_id"], info_clean),
     )
     flash(request, "Saved payment method added.", "success")
     return RedirectResponse("/profile", status_code=303)
@@ -1148,11 +1423,14 @@ def customer_payment_delete(request: Request, payment_info_id: int):
     if blocked:
         return blocked
 
-    execute_query(
+    deleted = execute_query(
         "DELETE FROM customer_payment_info WHERE payment_info_id = %s AND customer_id = %s",
         (payment_info_id, user["customer_id"]),
     )
-    flash(request, "Saved payment method removed.", "info")
+    if deleted:
+        flash(request, "Saved payment method removed.", "info")
+    else:
+        flash(request, "Payment method not found.", "warning")
     return RedirectResponse("/profile", status_code=303)
 
 
@@ -1248,11 +1526,18 @@ async def manager_working_hours_update(request: Request):
 
     rid = user["managed_restaurant_id"]
     form = await request.form()
+    parsed_hours = []
+    for day in DAYS_OF_WEEK:
+        open_t = str(form.get(f"open_{day}", "10:00")).strip()
+        close_t = str(form.get(f"close_{day}", "23:00")).strip()
+        if not is_valid_time(open_t) or not is_valid_time(close_t):
+            flash(request, f"Invalid time format for {day}. Please use HH:MM (00:00 to 23:59).", "error")
+            return RedirectResponse("/manager", status_code=303)
+        parsed_hours.append((day, open_t, close_t))
+
     with get_db() as conn:
         with conn.cursor() as cur:
-            for day in DAYS_OF_WEEK:
-                open_t = str(form.get(f"open_{day}", "10:00")).strip()
-                close_t = str(form.get(f"close_{day}", "23:00")).strip()
+            for day, open_t, close_t in parsed_hours:
                 cur.execute(
                     """
                     INSERT INTO restaurant_working_hours (restaurant_id, day, opening_time, closing_time)
@@ -1279,8 +1564,11 @@ async def manager_restaurant_update(request: Request):
     email = str(form.get("email", "")).strip().lower()
     min_order_amount = safe_decimal(form.get("min_order_amount", "0"))
     cuisines_raw = str(form.get("cuisines", ""))
-    selected_dt = form.getlist("delivery_types")
+    selected_dt = [dt for dt in form.getlist("delivery_types") if dt in DELIVERY_TYPES]
 
+    if not name:
+        flash(request, "Restaurant name cannot be empty.", "error")
+        return RedirectResponse("/manager", status_code=303)
     if not is_valid_phone(phone_number):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
         return RedirectResponse("/manager", status_code=303)
@@ -1314,11 +1602,11 @@ async def manager_restaurant_update(request: Request):
                     )
             cur.execute("DELETE FROM restaurant_delivery_type WHERE restaurant_id = %s", (rid,))
             for dt in dict.fromkeys(selected_dt):
-                if dt in DELIVERY_TYPES:
-                    cur.execute(
-                        "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
-                        (rid, dt),
-                    )
+                cur.execute(
+                    "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
+                    (rid, dt),
+                )
+    invalidate_current_user(request)
     flash(request, "Restaurant profile updated.", "success")
     return RedirectResponse("/manager", status_code=303)
 
@@ -1361,11 +1649,23 @@ def manager_product_create(
     if blocked:
         return blocked
 
-    disc_flag = bool(discount_available)
-    disc_pct = safe_decimal(discount_percentage) if (disc_flag and discount_percentage.strip()) else None
-    if disc_flag and (disc_pct is None or disc_pct <= 0 or disc_pct > 90):
-        disc_flag = False
-        disc_pct = None
+    pname = product_name.strip()
+    if not pname:
+        flash(request, "Product name cannot be empty.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
+    if category not in PRODUCT_CATEGORIES:
+        flash(request, "Please select a valid category.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
+    if price <= Decimal("0.00"):
+        flash(request, "Price must be greater than 0 TL.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
+
+    disc_flag, disc_pct, disc_err = parse_discount_fields(
+        discount_available, discount_percentage, price, auto_enable_on_value=True
+    )
+    if disc_err:
+        flash(request, disc_err, "error")
+        return RedirectResponse("/manager/products", status_code=303)
 
     execute_query(
         """
@@ -1377,7 +1677,7 @@ def manager_product_create(
         """,
         (
             user["managed_restaurant_id"],
-            product_name.strip(),
+            pname,
             description.strip() or None,
             category,
             price,
@@ -1385,7 +1685,7 @@ def manager_product_create(
             disc_pct,
         ),
     )
-    flash(request, f"Product '{product_name.strip()}' added to your menu.", "success")
+    flash(request, f"Product '{pname}' added to your menu.", "success")
     return RedirectResponse("/manager/products", status_code=303)
 
 
@@ -1405,13 +1705,25 @@ def manager_product_update(
     if blocked:
         return blocked
 
-    disc_flag = bool(discount_available)
-    disc_pct = safe_decimal(discount_percentage) if (disc_flag and discount_percentage.strip()) else None
-    if disc_flag and (disc_pct is None or disc_pct <= 0 or disc_pct > 90):
-        disc_flag = False
-        disc_pct = None
+    pname = product_name.strip()
+    if not pname:
+        flash(request, "Product name cannot be empty.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
+    if category not in PRODUCT_CATEGORIES:
+        flash(request, "Please select a valid category.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
+    if price <= Decimal("0.00"):
+        flash(request, "Price must be greater than 0 TL.", "error")
+        return RedirectResponse("/manager/products", status_code=303)
 
-    execute_query(
+    disc_flag, disc_pct, disc_err = parse_discount_fields(
+        discount_available, discount_percentage, price, auto_enable_on_value=False
+    )
+    if disc_err:
+        flash(request, disc_err, "error")
+        return RedirectResponse("/manager/products", status_code=303)
+
+    updated = execute_query(
         """
         UPDATE product
         SET product_name = %s, description = %s, category = %s, price = %s,
@@ -1419,7 +1731,7 @@ def manager_product_update(
         WHERE product_id = %s AND restaurant_id = %s
         """,
         (
-            product_name.strip(),
+            pname,
             description.strip() or None,
             category,
             price,
@@ -1430,7 +1742,10 @@ def manager_product_update(
             user["managed_restaurant_id"],
         ),
     )
-    flash(request, f"Product #{product_id} updated.", "success")
+    if updated:
+        flash(request, f"Product #{product_id} updated.", "success")
+    else:
+        flash(request, f"Product #{product_id} was not found in your restaurant.", "error")
     return RedirectResponse("/manager/products", status_code=303)
 
 
@@ -1440,11 +1755,32 @@ def manager_product_delete(request: Request, product_id: int):
     if blocked:
         return blocked
 
-    execute_query(
+    in_orders = fetch_one(
+        """
+        SELECT 1
+        FROM order_items oi
+        INNER JOIN product p ON oi.product_id = p.product_id
+        WHERE oi.product_id = %s AND p.restaurant_id = %s
+        LIMIT 1
+        """,
+        (product_id, user["managed_restaurant_id"]),
+    )
+    if in_orders:
+        flash(
+            request,
+            f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.",
+            "warning",
+        )
+        return RedirectResponse("/manager/products", status_code=303)
+
+    deleted = execute_query(
         "DELETE FROM product WHERE product_id = %s AND restaurant_id = %s",
         (product_id, user["managed_restaurant_id"]),
     )
-    flash(request, f"Product #{product_id} deleted.", "info")
+    if deleted:
+        flash(request, f"Product #{product_id} deleted.", "info")
+    else:
+        flash(request, f"Product #{product_id} not found.", "warning")
     return RedirectResponse("/manager/products", status_code=303)
 
 
@@ -1460,7 +1796,10 @@ def manager_orders(request: Request):
             o.*,
             m.first_name || ' ' || m.last_name AS customer_name,
             m.phone_number                     AS customer_phone,
-            COALESCE(a.district || ', ' || a.neighborhood || ', ' || a.street, 'Self Pick-up') AS delivery_location,
+            CASE
+                WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up at Restaurant'
+                ELSE COALESCE(a.district || ', ' || a.neighborhood || ', ' || a.street, 'Address removed')
+            END AS delivery_location,
             STRING_AGG(p.product_name || ' × ' || oi.quantity, ', ' ORDER BY p.product_name) AS items_summary
         FROM orders o
         INNER JOIN customer c     ON o.customer_id         = c.customer_id
@@ -1494,7 +1833,10 @@ def manager_past_orders(request: Request):
             o.*,
             m.first_name || ' ' || m.last_name AS customer_name,
             m.phone_number                     AS customer_phone,
-            COALESCE(a.district || ', ' || a.neighborhood || ', ' || a.street, 'Self Pick-up') AS delivery_location,
+            CASE
+                WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up at Restaurant'
+                ELSE COALESCE(a.district || ', ' || a.neighborhood || ', ' || a.street, 'Address removed')
+            END AS delivery_location,
             STRING_AGG(p.product_name || ' × ' || oi.quantity, ', ' ORDER BY p.product_name) AS items_summary
         FROM orders o
         INNER JOIN customer c     ON o.customer_id         = c.customer_id
@@ -1522,11 +1864,23 @@ def manager_order_update(request: Request, order_id: int, order_status: str = Fo
     if blocked:
         return blocked
 
-    execute_query(
-        "UPDATE orders SET order_status = %s WHERE order_id = %s AND restaurant_id = %s",
+    if order_status not in ORDER_STATUSES:
+        flash(request, "Invalid order status selected.", "error")
+        return RedirectResponse("/manager/orders", status_code=303)
+
+    updated = execute_query(
+        """
+        UPDATE orders
+        SET order_status = %s
+        WHERE order_id = %s
+          AND restaurant_id = %s
+          AND order_status IN ('Order Confirmed', 'Preparing', 'On the way')
+        """,
         (order_status, order_id, user["managed_restaurant_id"]),
     )
-    if order_status in ("Delivered", "Cancelled"):
+    if not updated:
+        flash(request, f"Order #{order_id} could not be updated (already completed/cancelled or not found).", "warning")
+    elif order_status in ("Delivered", "Cancelled"):
         flash(request, f"Order #{order_id} marked as '{order_status}' and moved to Past Orders.", "success")
     else:
         flash(request, f"Order #{order_id} moved to '{order_status}'.", "success")
@@ -1559,7 +1913,10 @@ def admin_dashboard(request: Request):
             o.order_id,
             m.first_name || ' ' || m.last_name AS customer_name,
             r.name                              AS restaurant_name,
-            COALESCE(a.district || ', ' || a.neighborhood, 'Self Pick-up') AS delivery_location,
+            CASE
+                WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up'
+                ELSE COALESCE(a.district || ', ' || a.neighborhood, 'Address removed')
+            END AS delivery_location,
             o.delivery_type,
             o.payment_method,
             o.order_status,
@@ -1657,6 +2014,8 @@ def admin_dashboard(request: Request):
         """
     )
 
+    all_tables_ok = bool(table_stats) and all(t["row_count"] >= 3 for t in table_stats)
+
     return render(
         request,
         "admin/dashboard.html",
@@ -1667,6 +2026,7 @@ def admin_dashboard(request: Request):
             "q2_groupby": q2_groupby,
             "q3_subquery": q3_subquery,
             "table_stats": table_stats,
+            "all_tables_ok": all_tables_ok,
         },
     )
 
@@ -1730,8 +2090,11 @@ async def admin_restaurant_create(request: Request):
     neighborhood = str(form.get("neighborhood", "")).strip()
     street = str(form.get("street", "")).strip()
     cuisines = [c.strip() for c in str(form.get("cuisines", "Turkish")).split(",") if c.strip()]
-    selected_dt = form.getlist("delivery_types") or ["Platform_carrier"]
+    selected_dt = [dt for dt in form.getlist("delivery_types") if dt in DELIVERY_TYPES] or ["Platform_carrier"]
 
+    if not name or not all([province, district, subdistrict, neighborhood, street]):
+        flash(request, "Restaurant name and all address fields are required.", "error")
+        return RedirectResponse("/admin/restaurants", status_code=303)
     if not is_valid_phone(phone_number):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
@@ -1770,11 +2133,10 @@ async def admin_restaurant_create(request: Request):
                     (rid, c),
                 )
             for dt in dict.fromkeys(selected_dt):
-                if dt in DELIVERY_TYPES:
-                    cur.execute(
-                        "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
-                        (rid, dt),
-                    )
+                cur.execute(
+                    "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
+                    (rid, dt),
+                )
             for day in DAYS_OF_WEEK:
                 cur.execute(
                     """
@@ -1788,37 +2150,65 @@ async def admin_restaurant_create(request: Request):
 
 
 @app.post("/admin/restaurants/{restaurant_id}/update")
-def admin_restaurant_update(
-    request: Request,
-    restaurant_id: int,
-    name: str = Form(...),
-    phone_number: str = Form(...),
-    email: str = Form(...),
-    min_order_amount: Decimal = Form(...),
-):
+async def admin_restaurant_update(request: Request, restaurant_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    phone_clean = phone_number.strip()
-    email_clean = email.strip().lower()
+
+    form = await request.form()
+    name_clean = str(form.get("name", "")).strip()
+    phone_clean = str(form.get("phone_number", "")).strip()
+    email_clean = str(form.get("email", "")).strip().lower()
+    min_order_amount = safe_decimal(form.get("min_order_amount", "0"))
+    cuisines_raw = str(form.get("cuisines", ""))
+    selected_dt = [dt for dt in form.getlist("delivery_types") if dt in DELIVERY_TYPES]
+
+    if not name_clean:
+        flash(request, "Restaurant name cannot be empty.", "error")
+        return RedirectResponse("/admin/restaurants", status_code=303)
     if not is_valid_phone(phone_clean):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
     if not is_valid_email(email_clean):
         flash(request, "Please enter a valid restaurant email address.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
-    if min_order_amount < 0:
+    if min_order_amount is None or min_order_amount < 0:
         flash(request, "Minimum order amount cannot be negative.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
-    execute_query(
-        """
-        UPDATE restaurant
-        SET name = %s, phone_number = %s, email = %s, min_order_amount = %s
-        WHERE restaurant_id = %s
-        """,
-        (name.strip(), phone_clean, email_clean, min_order_amount, restaurant_id),
-    )
-    flash(request, f"Restaurant #{restaurant_id} updated.", "success")
+
+    cuisines = [c.strip() for c in cuisines_raw.split(",") if c.strip()]
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE restaurant
+                SET name = %s, phone_number = %s, email = %s, min_order_amount = %s
+                WHERE restaurant_id = %s
+                """,
+                (name_clean, phone_clean, email_clean, min_order_amount, restaurant_id),
+            )
+            updated = cur.rowcount
+            if updated:
+                if cuisines:
+                    cur.execute("DELETE FROM restaurant_cuisine WHERE restaurant_id = %s", (restaurant_id,))
+                    for c in dict.fromkeys(cuisines):
+                        cur.execute(
+                            "INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type) VALUES (%s, %s)",
+                            (restaurant_id, c),
+                        )
+                if "has_delivery_types_field" in form or "delivery_types" in form:
+                    dt_final = selected_dt or ["Platform_carrier"]
+                    cur.execute("DELETE FROM restaurant_delivery_type WHERE restaurant_id = %s", (restaurant_id,))
+                    for dt in dict.fromkeys(dt_final):
+                        cur.execute(
+                            "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
+                            (restaurant_id, dt),
+                        )
+    if updated:
+        flash(request, f"Restaurant #{restaurant_id} updated.", "success")
+    else:
+        flash(request, f"Restaurant #{restaurant_id} not found.", "error")
     return RedirectResponse("/admin/restaurants", status_code=303)
 
 
@@ -1827,7 +2217,25 @@ def admin_restaurant_delete(request: Request, restaurant_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    execute_query("DELETE FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT address_id FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
+            row = cur.fetchone()
+            if not row:
+                flash(request, f"Restaurant #{restaurant_id} not found.", "warning")
+                return RedirectResponse("/admin/restaurants", status_code=303)
+            addr_id = row["address_id"]
+            cur.execute("DELETE FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
+            cur.execute(
+                """
+                DELETE FROM address a
+                WHERE a.address_id = %s
+                  AND NOT EXISTS (SELECT 1 FROM customer_address ca WHERE ca.address_id = a.address_id)
+                  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.delivery_address_id = a.address_id)
+                """,
+                (addr_id,),
+            )
     flash(request, f"Restaurant #{restaurant_id} deleted.", "info")
     return RedirectResponse("/admin/restaurants", status_code=303)
 
@@ -1875,23 +2283,39 @@ def admin_product_create(
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    disc_flag = bool(discount_available)
-    disc_pct = safe_decimal(discount_percentage) if (disc_flag and discount_percentage.strip()) else None
-    if disc_flag and (disc_pct is None or disc_pct <= 0 or disc_pct > 90):
-        disc_flag = False
-        disc_pct = None
 
-    execute_query(
-        """
-        INSERT INTO product (
-            restaurant_id, product_name, description, category,
-            price, is_available, discount_available, discount_percentage
-        )
-        VALUES (%s, %s, %s, %s, %s, TRUE, %s, %s)
-        """,
-        (restaurant_id, product_name.strip(), description.strip() or None, category, price, disc_flag, disc_pct),
+    pname = product_name.strip()
+    if not pname:
+        flash(request, "Product name cannot be empty.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+    if category not in PRODUCT_CATEGORIES:
+        flash(request, "Please select a valid category.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+    if price <= Decimal("0.00"):
+        flash(request, "Price must be greater than 0 TL.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+
+    disc_flag, disc_pct, disc_err = parse_discount_fields(
+        discount_available, discount_percentage, price, auto_enable_on_value=True
     )
-    flash(request, f"Product '{product_name.strip()}' added.", "success")
+    if disc_err:
+        flash(request, disc_err, "error")
+        return RedirectResponse("/admin/products", status_code=303)
+
+    try:
+        execute_query(
+            """
+            INSERT INTO product (
+                restaurant_id, product_name, description, category,
+                price, is_available, discount_available, discount_percentage
+            )
+            VALUES (%s, %s, %s, %s, %s, TRUE, %s, %s)
+            """,
+            (restaurant_id, pname, description.strip() or None, category, price, disc_flag, disc_pct),
+        )
+        flash(request, f"Product '{pname}' added.", "success")
+    except (pg_errors.ForeignKeyViolation, pg_errors.CheckViolation):
+        flash(request, "Selected restaurant was not found or inputs violate table constraints.", "error")
     return RedirectResponse("/admin/products", status_code=303)
 
 
@@ -1911,32 +2335,51 @@ def admin_product_update(
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    disc_flag = bool(discount_available)
-    disc_pct = safe_decimal(discount_percentage) if (disc_flag and discount_percentage.strip()) else None
-    if disc_flag and (disc_pct is None or disc_pct <= 0 or disc_pct > 90):
-        disc_flag = False
-        disc_pct = None
 
-    execute_query(
-        """
-        UPDATE product
-        SET restaurant_id = %s, product_name = %s, description = %s, category = %s,
-            price = %s, is_available = %s, discount_available = %s, discount_percentage = %s
-        WHERE product_id = %s
-        """,
-        (
-            restaurant_id,
-            product_name.strip(),
-            description.strip() or None,
-            category,
-            price,
-            bool(is_available),
-            disc_flag,
-            disc_pct,
-            product_id,
-        ),
+    pname = product_name.strip()
+    if not pname:
+        flash(request, "Product name cannot be empty.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+    if category not in PRODUCT_CATEGORIES:
+        flash(request, "Please select a valid category.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+    if price <= Decimal("0.00"):
+        flash(request, "Price must be greater than 0 TL.", "error")
+        return RedirectResponse("/admin/products", status_code=303)
+
+    disc_flag, disc_pct, disc_err = parse_discount_fields(
+        discount_available, discount_percentage, price, auto_enable_on_value=False
     )
-    flash(request, f"Product #{product_id} updated.", "success")
+    if disc_err:
+        flash(request, disc_err, "error")
+        return RedirectResponse("/admin/products", status_code=303)
+
+    try:
+        updated = execute_query(
+            """
+            UPDATE product
+            SET restaurant_id = %s, product_name = %s, description = %s, category = %s,
+                price = %s, is_available = %s, discount_available = %s, discount_percentage = %s
+            WHERE product_id = %s
+            """,
+            (
+                restaurant_id,
+                pname,
+                description.strip() or None,
+                category,
+                price,
+                bool(is_available),
+                disc_flag,
+                disc_pct,
+                product_id,
+            ),
+        )
+        if updated:
+            flash(request, f"Product #{product_id} updated.", "success")
+        else:
+            flash(request, f"Product #{product_id} not found.", "error")
+    except (pg_errors.ForeignKeyViolation, pg_errors.CheckViolation):
+        flash(request, "Selected restaurant was not found or inputs violate table constraints.", "error")
     return RedirectResponse("/admin/products", status_code=303)
 
 
@@ -1945,8 +2388,21 @@ def admin_product_delete(request: Request, product_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    execute_query("DELETE FROM product WHERE product_id = %s", (product_id,))
-    flash(request, f"Product #{product_id} deleted.", "info")
+
+    in_orders = fetch_one("SELECT 1 FROM order_items WHERE product_id = %s LIMIT 1", (product_id,))
+    if in_orders:
+        flash(
+            request,
+            f"Cannot delete Product #{product_id} because it appears in existing order items. Mark it as Sold Out instead.",
+            "warning",
+        )
+        return RedirectResponse("/admin/products", status_code=303)
+
+    deleted = execute_query("DELETE FROM product WHERE product_id = %s", (product_id,))
+    if deleted:
+        flash(request, f"Product #{product_id} deleted.", "info")
+    else:
+        flash(request, f"Product #{product_id} not found.", "warning")
     return RedirectResponse("/admin/products", status_code=303)
 
 
@@ -1963,7 +2419,10 @@ def admin_orders(request: Request):
             m.first_name || ' ' || m.last_name AS customer_name,
             m.email                            AS customer_email,
             r.name                             AS restaurant_name,
-            COALESCE(a.district || ', ' || a.neighborhood, 'Self Pick-up') AS delivery_location,
+            CASE
+                WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up'
+                ELSE COALESCE(a.district || ', ' || a.neighborhood, 'Address removed')
+            END AS delivery_location,
             STRING_AGG(p.product_name || ' × ' || oi.quantity, ', ' ORDER BY p.product_name) AS items_summary
         FROM orders o
         INNER JOIN customer c     ON o.customer_id         = c.customer_id
@@ -1988,8 +2447,14 @@ def admin_order_update(request: Request, order_id: int, order_status: str = Form
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    execute_query("UPDATE orders SET order_status = %s WHERE order_id = %s", (order_status, order_id))
-    flash(request, f"Order #{order_id} status updated to '{order_status}'.", "success")
+    if order_status not in ORDER_STATUSES:
+        flash(request, "Invalid order status.", "error")
+        return RedirectResponse("/admin/orders", status_code=303)
+    updated = execute_query("UPDATE orders SET order_status = %s WHERE order_id = %s", (order_status, order_id))
+    if updated:
+        flash(request, f"Order #{order_id} status updated to '{order_status}'.", "success")
+    else:
+        flash(request, f"Order #{order_id} not found.", "warning")
     return RedirectResponse("/admin/orders", status_code=303)
 
 
@@ -1998,8 +2463,11 @@ def admin_order_delete(request: Request, order_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    execute_query("DELETE FROM orders WHERE order_id = %s", (order_id,))
-    flash(request, f"Order #{order_id} deleted.", "info")
+    deleted = execute_query("DELETE FROM orders WHERE order_id = %s", (order_id,))
+    if deleted:
+        flash(request, f"Order #{order_id} deleted.", "info")
+    else:
+        flash(request, f"Order #{order_id} not found.", "warning")
     return RedirectResponse("/admin/orders", status_code=303)
 
 
@@ -2028,8 +2496,11 @@ def admin_review_delete(request: Request, review_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    execute_query("DELETE FROM restaurant_review WHERE restaurant_review_id = %s", (review_id,))
-    flash(request, f"Review #{review_id} removed.", "info")
+    deleted = execute_query("DELETE FROM restaurant_review WHERE restaurant_review_id = %s", (review_id,))
+    if deleted:
+        flash(request, f"Review #{review_id} removed.", "info")
+    else:
+        flash(request, f"Review #{review_id} not found.", "warning")
     return RedirectResponse("/admin/reviews", status_code=303)
 
 
@@ -2082,6 +2553,11 @@ def admin_create_manager(
         return blocked
     email_clean = email.strip().lower()
     phone_clean = phone_number.strip()
+    fname = first_name.strip()
+    lname = last_name.strip()
+    if not fname or not lname:
+        flash(request, "First name and last name are required.", "error")
+        return RedirectResponse("/admin/members", status_code=303)
     if not is_valid_email(email_clean):
         flash(request, "Please enter a valid email address for the manager.", "error")
         return RedirectResponse("/admin/members", status_code=303)
@@ -2100,16 +2576,18 @@ def admin_create_manager(
                     VALUES (%s, %s, %s, %s, %s)
                     RETURNING member_id
                     """,
-                    (email_clean, first_name.strip(), last_name.strip(), hash_password(password), phone_clean),
+                    (email_clean, fname, lname, hash_password(password), phone_clean),
                 )
                 mid = cur.fetchone()["member_id"]
                 cur.execute(
                     "INSERT INTO restaurant_manager (member_id, restaurant_id) VALUES (%s, %s)",
                     (mid, restaurant_id),
                 )
-        flash(request, f"Restaurant Manager '{email.strip()}' created.", "success")
+        flash(request, f"Restaurant Manager '{email_clean}' created.", "success")
     except pg_errors.UniqueViolation:
         flash(request, "That email is already registered.", "error")
+    except (pg_errors.ForeignKeyViolation, pg_errors.CheckViolation):
+        flash(request, "Selected restaurant was not found or input violates constraints.", "error")
     return RedirectResponse("/admin/members", status_code=303)
 
 
@@ -2139,6 +2617,9 @@ def admin_member_delete(request: Request, member_id: int):
     if member_id == user["member_id"]:
         flash(request, "You cannot delete your own active admin account.", "warning")
         return RedirectResponse("/admin/members", status_code=303)
-    execute_query("DELETE FROM member WHERE member_id = %s", (member_id,))
-    flash(request, f"Member #{member_id} deleted.", "info")
+    deleted = execute_query("DELETE FROM member WHERE member_id = %s", (member_id,))
+    if deleted:
+        flash(request, f"Member #{member_id} deleted.", "info")
+    else:
+        flash(request, f"Member #{member_id} not found.", "warning")
     return RedirectResponse("/admin/members", status_code=303)

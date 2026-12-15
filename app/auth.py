@@ -2,6 +2,8 @@ import bcrypt
 from fastapi import Request
 from db import fetch_one
 
+_UNSET = object()
+
 
 def hash_password(plain_password: str) -> str:
     salt = bcrypt.gensalt(rounds=12)
@@ -18,9 +20,19 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
+def invalidate_current_user(request: Request) -> None:
+    if hasattr(request.state, "_current_user"):
+        delattr(request.state, "_current_user")
+
+
 def get_current_user(request: Request):
+    cached = getattr(request.state, "_current_user", _UNSET)
+    if cached is not _UNSET:
+        return cached
+
     member_id = request.session.get("member_id")
     if not member_id:
+        request.state._current_user = None
         return None
     row = fetch_one(
         """
@@ -54,12 +66,15 @@ def get_current_user(request: Request):
         (member_id,),
     )
     if not row:
+        request.state._current_user = None
         return None
     if row["is_banned"]:
         request.session.clear()
+        request.state._current_user = None
         return None
     parts = [row["first_name"], row["middle_name"], row["last_name"]]
     row["full_name"] = " ".join(p for p in parts if p)
+    request.state._current_user = row
     return row
 
 
