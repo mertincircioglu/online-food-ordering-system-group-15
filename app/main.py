@@ -101,25 +101,25 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_BANNER_BYTES = 5 * 1024 * 1024
 
 DEFAULT_RESTAURANT_IMAGES = {
-    "Anatolia Grill House": "/static/images/restaurants/anatolia-grill.jpg",
-    "Napoli Woodfire Pizzeria": "/static/images/restaurants/napoli-woodfire.jpg",
-    "Smash & Craft Burgers": "/static/images/restaurants/smash-craft.jpg",
-    "Sakura Sushi Bar": "/static/images/restaurants/sakura-sushi.jpg",
-    "Green Bowl Kitchen": "/static/images/restaurants/green-bowl.jpg",
-    "Bosphorus Seafood & Meze": "/static/images/restaurants/bosphorus-seafood.jpg",
-    "Spice Route Indian Kitchen": "/static/images/restaurants/spice-route-indian.jpg",
-    "Artisan Pide & Lahmacun Firini": "/static/images/restaurants/artisan-pide.jpg",
+    "Anatolia Grill House": "/static/images/restaurants/anatolia-grill.jpg?v=2",
+    "Napoli Woodfire Pizzeria": "/static/images/restaurants/napoli-woodfire.jpg?v=2",
+    "Smash & Craft Burgers": "/static/images/restaurants/smash-craft.jpg?v=2",
+    "Sakura Sushi Bar": "/static/images/restaurants/sakura-sushi.jpg?v=2",
+    "Green Bowl Kitchen": "/static/images/restaurants/green-bowl.jpg?v=2",
+    "Bosphorus Seafood & Meze": "/static/images/restaurants/bosphorus-seafood.jpg?v=2",
+    "Spice Route Indian Kitchen": "/static/images/restaurants/spice-route-indian.jpg?v=2",
+    "Artisan Pide & Lahmacun Firini": "/static/images/restaurants/artisan-pide.jpg?v=2",
 }
 
 DEFAULT_RESTAURANT_IMAGES_BY_ID = {
-    1: "/static/images/restaurants/anatolia-grill.jpg",
-    2: "/static/images/restaurants/napoli-woodfire.jpg",
-    3: "/static/images/restaurants/smash-craft.jpg",
-    4: "/static/images/restaurants/sakura-sushi.jpg",
-    5: "/static/images/restaurants/green-bowl.jpg",
-    6: "/static/images/restaurants/bosphorus-seafood.jpg",
-    7: "/static/images/restaurants/spice-route-indian.jpg",
-    8: "/static/images/restaurants/artisan-pide.jpg",
+    1: "/static/images/restaurants/anatolia-grill.jpg?v=2",
+    2: "/static/images/restaurants/napoli-woodfire.jpg?v=2",
+    3: "/static/images/restaurants/smash-craft.jpg?v=2",
+    4: "/static/images/restaurants/sakura-sushi.jpg?v=2",
+    5: "/static/images/restaurants/green-bowl.jpg?v=2",
+    6: "/static/images/restaurants/bosphorus-seafood.jpg?v=2",
+    7: "/static/images/restaurants/spice-route-indian.jpg?v=2",
+    8: "/static/images/restaurants/artisan-pide.jpg?v=2",
 }
 
 

@@ -421,6 +421,25 @@ html[data-theme="dark"] .alert-info    { background: rgba(59, 130, 246, 0.15); c
   z-index: 2;
 }
 
+.hero.hero-home-photo {
+  background-size: cover;
+  background-position: center;
+}
+
+.hero.hero-home-photo::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, rgba(17, 24, 39, 0.90) 0%, rgba(28, 25, 23, 0.78) 48%, rgba(28, 25, 23, 0.62) 100%);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.hero.hero-home-photo > * {
+  position: relative;
+  z-index: 2;
+}
+
 .hero-content {
   position: relative;
   z-index: 2;
@@ -678,7 +697,7 @@ html[data-theme="dark"] .chip-discount {
 }
 
 .restaurant-banner {
-  height: 156px;
+  height: 192px;
   padding: 1.15rem 1.35rem;
   display: flex;
   flex-direction: column;
@@ -694,7 +713,7 @@ html[data-theme="dark"] .chip-discount {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(15, 23, 42, 0.56) 0%, rgba(15, 23, 42, 0.24) 44%, rgba(15, 23, 42, 0.78) 100%);
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.62) 0%, rgba(15, 23, 42, 0.08) 38%, rgba(15, 23, 42, 0.14) 58%, rgba(15, 23, 42, 0.84) 100%);
   z-index: 1;
   pointer-events: none;
 }
