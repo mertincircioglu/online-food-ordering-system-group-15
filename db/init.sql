@@ -96,7 +96,7 @@ CREATE TABLE restaurant (
 CREATE TABLE restaurant_manager (
     manager_id    SERIAL PRIMARY KEY,
     member_id     INT NOT NULL UNIQUE REFERENCES member(member_id)         ON DELETE CASCADE,
-    restaurant_id INT NOT NULL        REFERENCES restaurant(restaurant_id) ON DELETE CASCADE
+    restaurant_id INT NOT NULL        REFERENCES restaurant(restaurant_id) ON DELETE RESTRICT
 );
 
 -- ----------------------------------------------------------------------------
@@ -155,8 +155,8 @@ CREATE TABLE product (
 -- ----------------------------------------------------------------------------
 CREATE TABLE orders (
     order_id                SERIAL PRIMARY KEY,
-    restaurant_id           INT            NOT NULL REFERENCES restaurant(restaurant_id) ON DELETE CASCADE,
-    customer_id             INT            NOT NULL REFERENCES customer(customer_id)     ON DELETE CASCADE,
+    restaurant_id           INT            NOT NULL REFERENCES restaurant(restaurant_id) ON DELETE RESTRICT,
+    customer_id             INT            NOT NULL REFERENCES customer(customer_id)     ON DELETE RESTRICT,
     delivery_address_id     INT                     REFERENCES address(address_id)       ON DELETE SET NULL,
     delivery_type           VARCHAR(30)    NOT NULL
                             CHECK (delivery_type IN ('Platform_carrier', 'Restaurant_carrier', 'Pick_up')),
@@ -174,7 +174,7 @@ CREATE TABLE orders (
 -- ----------------------------------------------------------------------------
 CREATE TABLE order_items (
     order_id   INT            NOT NULL REFERENCES orders(order_id)    ON DELETE CASCADE,
-    product_id INT            NOT NULL REFERENCES product(product_id) ON DELETE CASCADE,
+    product_id INT            NOT NULL REFERENCES product(product_id) ON DELETE RESTRICT,
     unit_price NUMERIC(10, 2) NOT NULL CHECK (unit_price > 0),
     quantity   INT            NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (order_id, product_id)
@@ -185,8 +185,8 @@ CREATE TABLE order_items (
 -- ----------------------------------------------------------------------------
 CREATE TABLE restaurant_review (
     restaurant_review_id SERIAL PRIMARY KEY,
-    customer_id          INT       NOT NULL        REFERENCES customer(customer_id)     ON DELETE CASCADE,
-    restaurant_id        INT       NOT NULL        REFERENCES restaurant(restaurant_id) ON DELETE CASCADE,
+    customer_id          INT       NOT NULL        REFERENCES customer(customer_id)     ON DELETE RESTRICT,
+    restaurant_id        INT       NOT NULL        REFERENCES restaurant(restaurant_id) ON DELETE RESTRICT,
     order_id             INT       NOT NULL UNIQUE REFERENCES orders(order_id)          ON DELETE CASCADE,
     rating               INT       NOT NULL CHECK (rating BETWEEN 1 AND 5),
     comment              TEXT,
@@ -199,10 +199,99 @@ CREATE INDEX idx_orders_customer    ON orders(customer_id);
 CREATE INDEX idx_orders_restaurant  ON orders(restaurant_id);
 CREATE INDEX idx_review_restaurant  ON restaurant_review(restaurant_id);
 
+-- Enforce {disjoint, total} specialization of MEMBER into ADMIN, CUSTOMER, RESTAURANT_MANAGER
+CREATE OR REPLACE FUNCTION enforce_member_subtype_disjoint()
+RETURNS TRIGGER AS $$
+DECLARE
+    has_other BOOLEAN := FALSE;
+BEGIN
+    IF TG_TABLE_NAME = 'admin' THEN
+        SELECT EXISTS(SELECT 1 FROM customer WHERE member_id = NEW.member_id)
+            OR EXISTS(SELECT 1 FROM restaurant_manager WHERE member_id = NEW.member_id)
+        INTO has_other;
+    ELSIF TG_TABLE_NAME = 'customer' THEN
+        SELECT EXISTS(SELECT 1 FROM admin WHERE member_id = NEW.member_id)
+            OR EXISTS(SELECT 1 FROM restaurant_manager WHERE member_id = NEW.member_id)
+        INTO has_other;
+    ELSIF TG_TABLE_NAME = 'restaurant_manager' THEN
+        SELECT EXISTS(SELECT 1 FROM admin WHERE member_id = NEW.member_id)
+            OR EXISTS(SELECT 1 FROM customer WHERE member_id = NEW.member_id)
+        INTO has_other;
+    END IF;
+
+    IF has_other THEN
+        RAISE EXCEPTION 'Disjoint subtype violation: member % already belongs to another role', NEW.member_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_admin_disjoint
+    BEFORE INSERT OR UPDATE OF member_id ON admin
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_subtype_disjoint();
+
+CREATE TRIGGER trg_customer_disjoint
+    BEFORE INSERT OR UPDATE OF member_id ON customer
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_subtype_disjoint();
+
+CREATE TRIGGER trg_manager_disjoint
+    BEFORE INSERT OR UPDATE OF member_id ON restaurant_manager
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_subtype_disjoint();
+
+CREATE OR REPLACE FUNCTION enforce_member_has_subtype()
+RETURNS TRIGGER AS $$
+DECLARE
+    target_mid INT;
+    has_role   BOOLEAN := FALSE;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        target_mid := OLD.member_id;
+    ELSE
+        target_mid := NEW.member_id;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM member WHERE member_id = target_mid) THEN
+        SELECT EXISTS(SELECT 1 FROM admin WHERE member_id = target_mid)
+            OR EXISTS(SELECT 1 FROM customer WHERE member_id = target_mid)
+            OR EXISTS(SELECT 1 FROM restaurant_manager WHERE member_id = target_mid)
+        INTO has_role;
+
+        IF NOT has_role THEN
+            RAISE EXCEPTION 'Total specialization violation: member % must belong to at least one role', target_mid
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE CONSTRAINT TRIGGER trg_member_total_insert
+    AFTER INSERT ON member
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_has_subtype();
+
+CREATE CONSTRAINT TRIGGER trg_admin_total_delete
+    AFTER DELETE OR UPDATE OF member_id ON admin
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_has_subtype();
+
+CREATE CONSTRAINT TRIGGER trg_customer_total_delete
+    AFTER DELETE OR UPDATE OF member_id ON customer
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_has_subtype();
+
+CREATE CONSTRAINT TRIGGER trg_manager_total_delete
+    AFTER DELETE OR UPDATE OF member_id ON restaurant_manager
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION enforce_member_has_subtype();
+
 -- ============================================================================
 -- SEED DATA (Minimum 3+ realistic records in EVERY ONE of the 15 tables)
 -- Passwords hashed with bcrypt (cost 12) via pgcrypto
 -- ============================================================================
+
+BEGIN;
 
 -- 1. Members (15 total: 3 Admins, 8 Restaurant Managers, 4 Customers)
 INSERT INTO member (email, first_name, middle_name, last_name, password_hash, phone_number) VALUES
@@ -286,6 +375,8 @@ INSERT INTO restaurant_manager (member_id, restaurant_id) VALUES
 (13, 6),
 (14, 7),
 (15, 8);
+
+COMMIT;
 
 -- 9. Restaurant Working Hours (35 records: Mon-Sun for all 5 restaurants)
 INSERT INTO restaurant_working_hours (restaurant_id, day, opening_time, closing_time)

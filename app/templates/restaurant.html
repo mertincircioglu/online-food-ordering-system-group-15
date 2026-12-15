@@ -44,8 +44,13 @@
       <details>
         <summary>{{ icon('clock', 15) }} Working Hours (7 Days)</summary>
         <div style="display:flex;gap:0.95rem;flex-wrap:wrap;margin-top:0.65rem;font-size:0.84rem;" class="tabular">
-          {% for wh in working_hours %}
-            <span><strong>{{ wh.day[:3] }}:</strong> {{ wh.opening_time.strftime('%H:%M') }}–{{ wh.closing_time.strftime('%H:%M') }}</span>
+          {% for day in days_of_week %}
+            {% set wh = hours_by_day.get(day) %}
+            {% if wh %}
+              <span><strong>{{ day[:3] }}:</strong> {{ wh.opening_time.strftime('%H:%M') }}–{{ wh.closing_time.strftime('%H:%M') }}</span>
+            {% else %}
+              <span style="color:var(--muted);"><strong>{{ day[:3] }}:</strong> Closed</span>
+            {% endif %}
           {% endfor %}
         </div>
       </details>
@@ -182,7 +187,15 @@
               </select>
             </div>
 
-            <button type="submit" id="placeOrderBtn" class="btn btn-primary btn-block">Place Order</button>
+            {% if not restaurant.is_open %}
+              <div class="danger-box" style="margin-bottom:0.85rem;font-size:0.84rem;">
+                This restaurant is currently closed ({{ restaurant.hours_label }}). Ordering is enabled during open hours.
+              </div>
+            {% endif %}
+
+            <button type="submit" id="placeOrderBtn" class="btn btn-primary btn-block" {% if not restaurant.is_open %}disabled{% endif %}>
+              {% if restaurant.is_open %}Place Order{% else %}Currently Closed{% endif %}
+            </button>
           {% elif user %}
             <div class="soft-box" style="font-size:0.88rem;color:var(--muted);">
               You are signed in as <strong>{{ user.role | upper }}</strong>. Switch to a Customer account to place orders.
@@ -229,6 +242,7 @@
 
 <script>
   const MIN_ORDER_AMOUNT = {{ "%.2f"|format(restaurant.min_order_amount) }};
+  const RESTAURANT_IS_OPEN = {{ 'true' if restaurant.is_open else 'false' }};
   const CART_KEY = 'biteflow_cart_{{ restaurant.restaurant_id }}';
 
   function loadStoredCart() {
@@ -383,7 +397,7 @@
     }
 
     if (submitBtn) {
-      submitBtn.disabled = itemCount === 0 || (total + 1e-6 < MIN_ORDER_AMOUNT);
+      submitBtn.disabled = !RESTAURANT_IS_OPEN || itemCount === 0 || (total + 1e-6 < MIN_ORDER_AMOUNT);
     }
   }
 

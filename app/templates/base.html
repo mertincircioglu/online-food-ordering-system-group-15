@@ -81,7 +81,7 @@
   {% set shown_queries = page_sql_queries if page_sql_queries else (reference_sql or []) %}
   {% if shown_queries or last_action_sql %}
   <section class="sql-inspector-wrap" aria-label="PostgreSQL Queries Executed on This Page">
-    <details class="sql-inspector" open>
+    <details class="sql-inspector">
       <summary>
         <span class="meta-item">
           {{ icon('database', 17) }}

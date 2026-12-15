@@ -103,14 +103,21 @@
               <th>Day</th>
               <th>Opening Time</th>
               <th>Closing Time</th>
+              <th>Closed</th>
             </tr>
           </thead>
           <tbody>
-            {% for wh in working_hours %}
+            {% for day in days_of_week %}
+              {% set wh = hours_by_day.get(day) %}
               <tr>
-                <td><strong>{{ wh.day }}</strong></td>
-                <td><input type="time" name="open_{{ wh.day }}" value="{{ wh.opening_time.strftime('%H:%M') }}" class="form-control" style="max-width:160px;" required /></td>
-                <td><input type="time" name="close_{{ wh.day }}" value="{{ wh.closing_time.strftime('%H:%M') }}" class="form-control" style="max-width:160px;" required /></td>
+                <td><strong>{{ day }}</strong></td>
+                <td><input type="time" name="open_{{ day }}" value="{{ wh.opening_time.strftime('%H:%M') if wh else '10:00' }}" class="form-control" style="max-width:160px;" required /></td>
+                <td><input type="time" name="close_{{ day }}" value="{{ wh.closing_time.strftime('%H:%M') if wh else '23:00' }}" class="form-control" style="max-width:160px;" required /></td>
+                <td>
+                  <label style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:500;margin:0;">
+                    <input type="checkbox" name="closed_{{ day }}" value="1" {% if not wh %}checked{% endif %} /> Closed
+                  </label>
+                </td>
               </tr>
             {% endfor %}
           </tbody>

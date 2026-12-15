@@ -359,18 +359,43 @@ SORT_OPTIONS = {
 }
 
 
-def _compute_open_status(open_time, close_time, now_t):
-    if open_time is None or close_time is None:
-        return True, "Hours N/A"
-    if open_time == close_time:
+def _compute_open_status_with_overnight(today_open, today_close, prev_open, prev_close, now_t):
+    # Overnight carry-over from yesterday (e.g., Monday 18:00-02:00 checked Tuesday at 01:00)
+    if prev_open is not None and prev_close is not None and prev_open > prev_close and now_t < prev_close:
+        return True, f"Open · Until {prev_close.strftime('%H:%M')}"
+
+    if today_open is None or today_close is None:
+        return False, "Closed Today"
+    if today_open == today_close:
         return True, "Open · 24 Hours"
-    if open_time < close_time:
-        is_open = open_time <= now_t < close_time
+    if today_open < today_close:
+        is_open = today_open <= now_t < today_close
     else:
-        is_open = now_t >= open_time or now_t < close_time
+        is_open = now_t >= today_open
+
     if is_open:
-        return True, f"Open · Until {close_time.strftime('%H:%M')}"
-    return False, f"Closed · Opens {open_time.strftime('%H:%M')}"
+        return True, f"Open · Until {today_close.strftime('%H:%M')}"
+    return False, f"Closed · Opens {today_open.strftime('%H:%M')}"
+
+
+def _get_restaurant_open_status(restaurant_id: int):
+    now_tr = datetime.now(ANKARA_TZ)
+    today_day = now_tr.strftime("%A")
+    prev_day = (now_tr - timedelta(days=1)).strftime("%A")
+    rows = fetch_all(
+        "SELECT day, opening_time, closing_time FROM restaurant_working_hours WHERE restaurant_id = %s AND day IN (%s, %s)",
+        (restaurant_id, today_day, prev_day),
+    )
+    by_day = {r["day"]: r for r in rows}
+    today_wh = by_day.get(today_day)
+    prev_wh = by_day.get(prev_day)
+    return _compute_open_status_with_overnight(
+        today_wh["opening_time"] if today_wh else None,
+        today_wh["closing_time"] if today_wh else None,
+        prev_wh["opening_time"] if prev_wh else None,
+        prev_wh["closing_time"] if prev_wh else None,
+        now_tr.time(),
+    )
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 PHONE_RE = re.compile(r"^[0-9]{10,15}$")
@@ -792,6 +817,7 @@ def home(
     selected_sort = sort if sort in SORT_OPTIONS else "rating"
     now_tr = datetime.now(ANKARA_TZ)
     today_day = now_tr.strftime("%A")
+    prev_day = (now_tr - timedelta(days=1)).strftime("%A")
     now_t = now_tr.time()
 
     cuisines = fetch_all("SELECT DISTINCT cuisine_type FROM restaurant_cuisine ORDER BY cuisine_type")
@@ -810,12 +836,16 @@ def home(
             COALESCE(prod_stats.product_count, 0) AS product_count,
             COALESCE(cuis.cuisine_list, '')       AS cuisine_list,
             COALESCE(deliv.delivery_list, '')     AS delivery_list,
-            wh.opening_time                       AS today_open,
-            wh.closing_time                       AS today_close
+            wh_today.opening_time                 AS today_open,
+            wh_today.closing_time                 AS today_close,
+            wh_prev.opening_time                  AS prev_open,
+            wh_prev.closing_time                  AS prev_close
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
-        LEFT JOIN restaurant_working_hours wh
-               ON r.restaurant_id = wh.restaurant_id AND wh.day = %s
+        LEFT JOIN restaurant_working_hours wh_today
+               ON r.restaurant_id = wh_today.restaurant_id AND wh_today.day = %s
+        LEFT JOIN restaurant_working_hours wh_prev
+               ON r.restaurant_id = wh_prev.restaurant_id AND wh_prev.day = %s
         LEFT JOIN (
             SELECT restaurant_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS review_count
             FROM restaurant_review
@@ -839,7 +869,7 @@ def home(
         ) deliv ON r.restaurant_id = deliv.restaurant_id
         WHERE 1=1
     """
-    params = [today_day]
+    params = [today_day, prev_day]
     if cuisine:
         query += """
             AND EXISTS (
@@ -881,7 +911,13 @@ def home(
     restaurants = fetch_all(query, params)
     for r in restaurants:
         r["banner_url"] = get_restaurant_banner_url(r["restaurant_id"], r["name"])
-        is_open, hours_label = _compute_open_status(r.get("today_open"), r.get("today_close"), now_t)
+        is_open, hours_label = _compute_open_status_with_overnight(
+            r.get("today_open"),
+            r.get("today_close"),
+            r.get("prev_open"),
+            r.get("prev_close"),
+            now_t,
+        )
         r["is_open"] = is_open
         r["hours_label"] = hours_label
 
@@ -939,6 +975,15 @@ def restaurant_detail(
         return RedirectResponse("/", status_code=303)
     restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
+    is_open, hours_label = _get_restaurant_open_status(restaurant_id)
+    if not is_open:
+        flash(
+            request,
+            f"{restaurant['name']} is currently closed ({hours_label}). Orders can only be placed during working hours.",
+            "error",
+        )
+        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
+
     cuisines = fetch_all(
         "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s ORDER BY cuisine_type",
         (restaurant_id,),
@@ -957,10 +1002,16 @@ def restaurant_detail(
         (restaurant_id,),
     )
     now_tr = datetime.now(ANKARA_TZ)
-    today_wh = next((wh for wh in working_hours if wh["day"] == now_tr.strftime("%A")), None)
-    is_open, hours_label = _compute_open_status(
+    today_day = now_tr.strftime("%A")
+    prev_day = (now_tr - timedelta(days=1)).strftime("%A")
+    hours_by_day = {wh["day"]: wh for wh in working_hours}
+    today_wh = hours_by_day.get(today_day)
+    prev_wh = hours_by_day.get(prev_day)
+    is_open, hours_label = _compute_open_status_with_overnight(
         today_wh["opening_time"] if today_wh else None,
         today_wh["closing_time"] if today_wh else None,
+        prev_wh["opening_time"] if prev_wh else None,
+        prev_wh["closing_time"] if prev_wh else None,
         now_tr.time(),
     )
     restaurant["is_open"] = is_open
@@ -1011,6 +1062,8 @@ def restaurant_detail(
             "cuisines": [c["cuisine_type"] for c in cuisines],
             "delivery_types": [d["delivery_type"] for d in delivery_types],
             "working_hours": working_hours,
+            "hours_by_day": hours_by_day,
+            "days_of_week": DAYS_OF_WEEK,
             "products": products,
             "categories": PRODUCT_CATEGORIES,
             "selected_category": category or "",
@@ -1061,6 +1114,15 @@ async def place_order(request: Request, restaurant_id: int):
         flash(request, "Restaurant not found.", "error")
         return RedirectResponse("/", status_code=303)
     restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
+
+    is_open, hours_label = _get_restaurant_open_status(restaurant_id)
+    if not is_open:
+        flash(
+            request,
+            f"{restaurant['name']} is currently closed ({hours_label}). Orders can only be placed during working hours.",
+            "error",
+        )
+        return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
 
     delivery_address_id = None
     dest_lat, dest_lon = None, None
@@ -1322,15 +1384,16 @@ def delete_my_order(request: Request, order_id: int):
     if blocked:
         return blocked
 
-    deleted = execute_query(
+    cancelled = execute_query(
         """
-        DELETE FROM orders
+        UPDATE orders
+        SET order_status = 'Cancelled'
         WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed'
         """,
         (order_id, user["customer_id"]),
     )
-    if deleted:
-        flash(request, f"Order #{order_id} cancelled and removed.", "info")
+    if cancelled:
+        flash(request, f"Order #{order_id} has been cancelled.", "info")
         return RedirectResponse("/my-orders", status_code=303)
 
     # Business Rule: customer may cancel if >= 1 hour passed and order is still not Delivered
@@ -1890,6 +1953,8 @@ def manager_dashboard(request: Request):
             "selected_delivery_types": delivery_types,
             "all_delivery_types": DELIVERY_TYPES,
             "working_hours": working_hours,
+            "hours_by_day": {wh["day"]: wh for wh in working_hours},
+            "days_of_week": DAYS_OF_WEEK,
             "reviews": reviews,
         },
     )
@@ -1904,7 +1969,11 @@ async def manager_working_hours_update(request: Request):
     rid = user["managed_restaurant_id"]
     form = await request.form()
     parsed_hours = []
+    closed_days = []
     for day in DAYS_OF_WEEK:
+        if form.get(f"closed_{day}"):
+            closed_days.append(day)
+            continue
         open_t = str(form.get(f"open_{day}", "10:00")).strip()
         close_t = str(form.get(f"close_{day}", "23:00")).strip()
         if not is_valid_time(open_t) or not is_valid_time(close_t):
@@ -1914,6 +1983,11 @@ async def manager_working_hours_update(request: Request):
 
     with get_db() as conn:
         with conn.cursor() as cur:
+            for day in closed_days:
+                cur.execute(
+                    "DELETE FROM restaurant_working_hours WHERE restaurant_id = %s AND day = %s",
+                    (rid, day),
+                )
             for day, open_t, close_t in parsed_hours:
                 cur.execute(
                     """
@@ -2165,14 +2239,17 @@ def manager_product_delete(request: Request, product_id: int):
         )
         return RedirectResponse("/manager/products", status_code=303)
 
-    deleted = execute_query(
-        "DELETE FROM product WHERE product_id = %s AND restaurant_id = %s",
-        (product_id, user["managed_restaurant_id"]),
-    )
-    if deleted:
-        flash(request, f"Product #{product_id} deleted.", "info")
-    else:
-        flash(request, f"Product #{product_id} not found.", "warning")
+    try:
+        deleted = execute_query(
+            "DELETE FROM product WHERE product_id = %s AND restaurant_id = %s",
+            (product_id, user["managed_restaurant_id"]),
+        )
+        if deleted:
+            flash(request, f"Product #{product_id} deleted.", "info")
+        else:
+            flash(request, f"Product #{product_id} not found.", "warning")
+    except pg_errors.ForeignKeyViolation:
+        flash(request, f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.", "warning")
     return RedirectResponse("/manager/products", status_code=303)
 
 
@@ -2651,26 +2728,33 @@ def admin_restaurant_delete(request: Request, restaurant_id: int):
     if blocked:
         return blocked
 
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT address_id FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
-            row = cur.fetchone()
-            if not row:
-                flash(request, f"Restaurant #{restaurant_id} not found.", "warning")
-                return RedirectResponse("/admin/restaurants", status_code=303)
-            addr_id = row["address_id"]
-            cur.execute("DELETE FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
-            cur.execute(
-                """
-                DELETE FROM address a
-                WHERE a.address_id = %s
-                  AND NOT EXISTS (SELECT 1 FROM customer_address ca WHERE ca.address_id = a.address_id)
-                  AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.delivery_address_id = a.address_id)
-                """,
-                (addr_id,),
-            )
-    cleanup_restaurant_banner(restaurant_id)
-    flash(request, f"Restaurant #{restaurant_id} deleted.", "info")
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT address_id FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
+                row = cur.fetchone()
+                if not row:
+                    flash(request, f"Restaurant #{restaurant_id} not found.", "warning")
+                    return RedirectResponse("/admin/restaurants", status_code=303)
+                addr_id = row["address_id"]
+                cur.execute("DELETE FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
+                cur.execute(
+                    """
+                    DELETE FROM address a
+                    WHERE a.address_id = %s
+                      AND NOT EXISTS (SELECT 1 FROM customer_address ca WHERE ca.address_id = a.address_id)
+                      AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.delivery_address_id = a.address_id)
+                    """,
+                    (addr_id,),
+                )
+        cleanup_restaurant_banner(restaurant_id)
+        flash(request, f"Restaurant #{restaurant_id} deleted.", "info")
+    except pg_errors.ForeignKeyViolation:
+        flash(
+            request,
+            f"Cannot delete Restaurant #{restaurant_id} because it has existing orders, reviews, or an assigned manager. Mark its working hours Closed instead to preserve history.",
+            "warning",
+        )
     return RedirectResponse("/admin/restaurants", status_code=303)
 
 
@@ -2834,11 +2918,18 @@ def admin_product_delete(request: Request, product_id: int):
         )
         return RedirectResponse("/admin/products", status_code=303)
 
-    deleted = execute_query("DELETE FROM product WHERE product_id = %s", (product_id,))
-    if deleted:
-        flash(request, f"Product #{product_id} deleted.", "info")
-    else:
-        flash(request, f"Product #{product_id} not found.", "warning")
+    try:
+        deleted = execute_query(
+            "DELETE FROM product WHERE product_id = %s",
+            (product_id,),
+        )
+        if deleted:
+            flash(request, f"Product #{product_id} deleted.", "info")
+        else:
+            flash(request, f"Product #{product_id} not found.", "warning")
+    except pg_errors.ForeignKeyViolation:
+        flash(request, f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.", "warning")
+    return RedirectResponse("/admin/products", status_code=303)
     return RedirectResponse("/admin/products", status_code=303)
 
 
@@ -3060,9 +3151,16 @@ def admin_member_delete(request: Request, member_id: int):
     if member_id == user["member_id"]:
         flash(request, "You cannot delete your own active admin account.", "warning")
         return RedirectResponse("/admin/members", status_code=303)
-    deleted = execute_query("DELETE FROM member WHERE member_id = %s", (member_id,))
-    if deleted:
-        flash(request, f"Member #{member_id} deleted.", "info")
-    else:
-        flash(request, f"Member #{member_id} not found.", "warning")
+    try:
+        deleted = execute_query("DELETE FROM member WHERE member_id = %s", (member_id,))
+        if deleted:
+            flash(request, f"Member #{member_id} deleted.", "info")
+        else:
+            flash(request, f"Member #{member_id} not found.", "warning")
+    except pg_errors.ForeignKeyViolation:
+        flash(
+            request,
+            f"Cannot delete Member #{member_id} because they have historical orders or reviews. Use Ban instead to preserve order analytics.",
+            "warning",
+        )
     return RedirectResponse("/admin/members", status_code=303)
