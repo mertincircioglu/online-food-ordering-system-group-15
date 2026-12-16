@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css?v=15" />
+  <link rel="stylesheet" href="/static/css/style.css?v=16" />
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -56,6 +56,10 @@
           <a href="/login" class="btn btn-secondary btn-sm">Sign In</a>
           <a href="/register" class="btn btn-primary btn-sm">Create Account</a>
         {% endif %}
+        <button type="button" id="langToggle" class="lang-toggle" aria-label="Switch Language (English / Türkçe)" title="English / Türkçe" data-no-i18n>
+          <span class="lang-opt active" data-lang-opt="en">EN</span>
+          <span class="lang-opt" data-lang-opt="tr">TR</span>
+        </button>
         <button type="button" id="themeToggle" class="theme-toggle" aria-label="Toggle Light/Dark Mode" aria-pressed="false" title="Switch Light / Dark Mode">
           <span id="iconMoon">{{ icon('moon', 18) }}</span>
           <span id="iconSun">{{ icon('sun', 18) }}</span>
@@ -223,6 +227,7 @@
       });
     })();
   </script>
+  <script src="/static/js/i18n.js?v=1"></script>
   {% block extra_scripts %}{% endblock %}
 </body>
 </html>

@@ -110,6 +110,7 @@
                     <div class="ac-menu geo-search-menu" hidden></div>
                   </div>
                   <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+                  <button type="button" class="btn btn-secondary btn-sm geo-layer-btn">Satellite</button>
                 </div>
                 <div class="address-map-canvas" aria-label="Edit saved address map"></div>
                 <div class="address-map-footer">
@@ -122,11 +123,11 @@
                 </div>
                 <div class="form-row">
                   <div class="form-group"><label>District</label><input name="district" value="{{ a.district }}" class="form-control" autocomplete="off" required /></div>
-                  <div class="form-group"><label>Subdistrict</label><input name="subdistrict" value="{{ a.subdistrict }}" class="form-control" required /></div>
+                  <div class="form-group"><label>Subdistrict</label><input name="subdistrict" value="{{ a.subdistrict }}" class="form-control" autocomplete="off" required /></div>
                 </div>
                 <div class="form-row">
-                  <div class="form-group"><label>Neighborhood</label><input name="neighborhood" value="{{ a.neighborhood }}" class="form-control" required /></div>
-                  <div class="form-group"><label>Street</label><input name="street" value="{{ a.street }}" class="form-control" required /></div>
+                  <div class="form-group"><label>Neighborhood</label><input name="neighborhood" value="{{ a.neighborhood }}" class="form-control" autocomplete="off" required /></div>
+                  <div class="form-group"><label>Street</label><input name="street" value="{{ a.street }}" class="form-control" autocomplete="off" required /></div>
                 </div>
               </div>
               <div class="form-row">
@@ -154,6 +155,7 @@
                 <div class="ac-menu geo-search-menu" hidden></div>
               </div>
               <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+                  <button type="button" class="btn btn-secondary btn-sm geo-layer-btn">Satellite</button>
             </div>
             <div class="address-map-canvas" aria-label="New delivery address map"></div>
             <div class="address-map-footer">
@@ -166,11 +168,11 @@
             </div>
             <div class="form-row">
               <div class="form-group"><label>District</label><input name="district" class="form-control" autocomplete="off" required /></div>
-              <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" required /></div>
+              <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" autocomplete="off" required /></div>
             </div>
             <div class="form-row">
-              <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" required /></div>
-              <div class="form-group"><label>Street</label><input name="street" class="form-control" required /></div>
+              <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" autocomplete="off" required /></div>
+              <div class="form-group"><label>Street</label><input name="street" class="form-control" autocomplete="off" required /></div>
             </div>
           </div>
           <div class="form-row">
@@ -219,5 +221,5 @@
 {% endblock %}
 {% block extra_scripts %}
   <script src="/static/vendor/leaflet/leaflet.js"></script>
-  <script src="/static/js/address-picker.js?v=1"></script>
+  <script src="/static/js/address-picker.js?v=3"></script>
 {% endblock %}

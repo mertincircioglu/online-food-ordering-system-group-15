@@ -62,6 +62,7 @@
             <div class="ac-menu geo-search-menu" hidden></div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+          <button type="button" class="btn btn-secondary btn-sm geo-layer-btn">Satellite</button>
         </div>
         <div class="address-map-canvas" aria-label="Interactive delivery address map"></div>
         <div class="address-map-footer">
@@ -80,17 +81,17 @@
           </div>
           <div class="form-group">
             <label>Subdistrict</label>
-            <input name="subdistrict" type="text" class="form-control" placeholder="e.g. Incek" required />
+            <input name="subdistrict" type="text" class="form-control" placeholder="e.g. Incek" autocomplete="off" required />
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label>Neighborhood</label>
-            <input name="neighborhood" type="text" class="form-control" placeholder="e.g. Kizilcasar" required />
+            <input name="neighborhood" type="text" class="form-control" placeholder="e.g. Kizilcasar" autocomplete="off" required />
           </div>
           <div class="form-group">
             <label>Street</label>
-            <input name="street" type="text" class="form-control" placeholder="e.g. Incek Bulvari" required />
+            <input name="street" type="text" class="form-control" placeholder="e.g. Incek Bulvari" autocomplete="off" required />
           </div>
         </div>
       </div>
@@ -106,5 +107,5 @@
 {% endblock %}
 {% block extra_scripts %}
   <script src="/static/vendor/leaflet/leaflet.js"></script>
-  <script src="/static/js/address-picker.js?v=1"></script>
+  <script src="/static/js/address-picker.js?v=3"></script>
 {% endblock %}

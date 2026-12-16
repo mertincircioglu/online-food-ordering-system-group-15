@@ -27,6 +27,7 @@
             <div class="ac-menu geo-search-menu" hidden></div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+          <button type="button" class="btn btn-secondary btn-sm geo-layer-btn">Satellite</button>
         </div>
         <div class="address-map-canvas" aria-label="Restaurant location map"></div>
         <div class="address-map-footer">
@@ -36,9 +37,9 @@
         <div class="form-row">
           <div class="form-group"><label>Province</label><input name="province" class="form-control" value="Ankara" autocomplete="off" required /></div>
           <div class="form-group"><label>District</label><input name="district" class="form-control" placeholder="Cankaya" autocomplete="off" required /></div>
-          <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" placeholder="Yildiz" required /></div>
-          <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" placeholder="Hilal" required /></div>
-          <div class="form-group"><label>Street</label><input name="street" class="form-control" placeholder="Main St No:10" required /></div>
+          <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" placeholder="Yildiz" autocomplete="off" required /></div>
+          <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" placeholder="Hilal" autocomplete="off" required /></div>
+          <div class="form-group"><label>Street</label><input name="street" class="form-control" placeholder="Main St No:10" autocomplete="off" required /></div>
         </div>
       </div>
       <div class="form-row">
@@ -164,5 +165,5 @@
 {% endblock %}
 {% block extra_scripts %}
   <script src="/static/vendor/leaflet/leaflet.js"></script>
-  <script src="/static/js/address-picker.js?v=1"></script>
+  <script src="/static/js/address-picker.js?v=3"></script>
 {% endblock %}

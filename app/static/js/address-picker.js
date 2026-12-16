@@ -3,6 +3,14 @@
 
   var LOCATIONS_URL = '/static/data/turkey_locations.json';
   var locationsPromise = null;
+  var neighborhoodsCache = Object.create(null);
+
+  function t(msg) {
+    if (window.BiteFlowI18n && typeof window.BiteFlowI18n.tr === 'function') {
+      return window.BiteFlowI18n.tr(msg);
+    }
+    return msg;
+  }
 
   function normTR(str) {
     if (!str) return '';
@@ -31,6 +39,21 @@
         .catch(function() { return []; });
     }
     return locationsPromise;
+  }
+
+  function loadNeighborhoods(districtId) {
+    if (!districtId) return Promise.resolve([]);
+    if (neighborhoodsCache[districtId]) {
+      return Promise.resolve(neighborhoodsCache[districtId]);
+    }
+    return fetch('/api/geo/neighborhoods?district_id=' + encodeURIComponent(districtId))
+      .then(function(r) { return r.ok ? r.json() : []; })
+      .then(function(list) {
+        var clean = Array.isArray(list) ? list : [];
+        neighborhoodsCache[districtId] = clean;
+        return clean;
+      })
+      .catch(function() { return []; });
   }
 
   function escapeHtml(text) {
@@ -98,10 +121,15 @@
 
     function renderMenu(query) {
       var all = options.getItems();
-      currentItems = rankMatches(all, query, options.getLabel).slice(0, 40);
+      currentItems = rankMatches(all, query, options.getLabel).slice(0, 60);
       activeIdx = -1;
       if (!currentItems.length) {
-        closeMenu();
+        if (options.emptyMessage) {
+          menu.innerHTML = '<div class="ac-empty">' + escapeHtml(t(options.emptyMessage)) + '</div>';
+          menu.hidden = false;
+        } else {
+          closeMenu();
+        }
         return;
       }
       menu.innerHTML = currentItems
@@ -142,6 +170,7 @@
     }
 
     input.addEventListener('focus', function() {
+      if (options.onFocus) options.onFocus();
       renderMenu(input.value);
     });
     input.addEventListener('input', function() {
@@ -170,7 +199,7 @@
     });
 
     menu.addEventListener('mousedown', function(e) {
-      var el = e.target.closest('.ac-item');
+      var el = e.target.closest('.ac-item[data-idx]');
       if (!el) return;
       e.preventDefault();
       selectItem(parseInt(el.getAttribute('data-idx'), 10));
@@ -180,7 +209,124 @@
       if (!wrap.contains(e.target)) closeMenu();
     });
 
-    return { close: closeMenu };
+    return {
+      close: closeMenu,
+      refresh: function() {
+        if (document.activeElement === input) {
+          renderMenu(input.value);
+        }
+      }
+    };
+  }
+
+  function attachStreetAutocomplete(streetInput, getContext, onPick) {
+    if (!streetInput) return;
+    streetInput.setAttribute('autocomplete', 'off');
+
+    var wrap = document.createElement('div');
+    wrap.className = 'ac-wrap';
+    streetInput.parentNode.insertBefore(wrap, streetInput);
+    wrap.appendChild(streetInput);
+
+    var menu = document.createElement('div');
+    menu.className = 'ac-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    wrap.appendChild(menu);
+
+    var timer = null;
+    var items = [];
+    var activeIdx = -1;
+
+    function closeMenu() {
+      menu.hidden = true;
+      activeIdx = -1;
+    }
+
+    function setActive(next) {
+      var nodes = menu.querySelectorAll('.ac-item[data-stidx]');
+      if (!nodes.length) return;
+      if (next < 0) next = nodes.length - 1;
+      if (next >= nodes.length) next = 0;
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].classList.toggle('active', i === next);
+      }
+      activeIdx = next;
+    }
+
+    function pick(idx) {
+      var item = items[idx];
+      if (!item) return;
+      closeMenu();
+      onPick(item);
+    }
+
+    streetInput.addEventListener('input', function() {
+      var q = streetInput.value.trim();
+      clearTimeout(timer);
+      if (q.length < 3) {
+        closeMenu();
+        return;
+      }
+      timer = setTimeout(function() {
+        var ctx = getContext();
+        var url =
+          '/api/geo/search?q=' + encodeURIComponent(q) +
+          '&province=' + encodeURIComponent(ctx.province || '') +
+          '&district=' + encodeURIComponent(ctx.district || '');
+        fetch(url)
+          .then(function(r) { return r.ok ? r.json() : []; })
+          .then(function(res) {
+            items = Array.isArray(res) ? res : [];
+            activeIdx = -1;
+            if (!items.length) {
+              closeMenu();
+              return;
+            }
+            menu.innerHTML = items
+              .map(function(item, idx) {
+                var main = item.street || item.neighborhood || item.display_name.split(',')[0];
+                var meta = [item.neighborhood, item.district].filter(Boolean).join(', ');
+                return (
+                  '<div class="ac-item" role="option" data-stidx="' + idx + '">' +
+                    '<span>' + escapeHtml(main) + '</span>' +
+                    (meta ? '<span class="ac-meta">' + escapeHtml(meta) + '</span>' : '') +
+                  '</div>'
+                );
+              })
+              .join('');
+            menu.hidden = false;
+          })
+          .catch(function() { closeMenu(); });
+      }, 350);
+    });
+
+    streetInput.addEventListener('keydown', function(e) {
+      if (menu.hidden) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActive(activeIdx + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(activeIdx - 1);
+      } else if (e.key === 'Enter' && activeIdx >= 0) {
+        e.preventDefault();
+        pick(activeIdx);
+      } else if (e.key === 'Escape') {
+        closeMenu();
+      }
+    });
+
+    menu.addEventListener('mousedown', function(e) {
+      var el = e.target.closest('.ac-item[data-stidx]');
+      if (!el) return;
+      e.preventDefault();
+      pick(parseInt(el.getAttribute('data-stidx'), 10));
+    });
+
+    document.addEventListener('click', function(e) {
+      if (!wrap.contains(e.target)) closeMenu();
+    });
   }
 
   function initAddressPicker(box) {
@@ -198,6 +344,7 @@
     var searchInput = box.querySelector('.geo-search-input');
     var searchMenu = box.querySelector('.geo-search-menu');
     var locateBtn = box.querySelector('.geo-locate-btn');
+    var layerBtn = box.querySelector('.geo-layer-btn');
     var coordPill = box.querySelector('.geo-coord-pill');
     var statusEl = box.querySelector('.geo-status-note');
 
@@ -208,9 +355,19 @@
 
     var provinces = [];
     var selectedProvince = null;
+    var selectedDistrict = null;
+    var currentNeighborhoods = [];
+    var loadedDistrictId = null;
+
     var map = null;
     var marker = null;
     var mapInitDone = false;
+    var isSatellite = false;
+    var activeTileGroup = null;
+    var themeObserver = null;
+
+    var subController = null;
+    var neighController = null;
 
     function updateCoords(lat, lon) {
       var latStr = Number(lat).toFixed(6);
@@ -221,7 +378,7 @@
     }
 
     function setStatus(msg) {
-      if (statusEl) statusEl.textContent = msg || '';
+      if (statusEl) statusEl.textContent = msg ? t(msg) : '';
     }
 
     function findProvinceObj(name) {
@@ -233,6 +390,32 @@
       return null;
     }
 
+    function findDistrictObj(provObj, distName) {
+      if (!provObj || !Array.isArray(provObj.districts)) return null;
+      var target = normTR(distName);
+      if (!target) return null;
+      for (var i = 0; i < provObj.districts.length; i++) {
+        if (normTR(provObj.districts[i].name) === target) return provObj.districts[i];
+      }
+      return null;
+    }
+
+    function ensureNeighborhoodsLoaded() {
+      var provObj = selectedProvince || findProvinceObj(provInput ? provInput.value : '');
+      var distObj = selectedDistrict || findDistrictObj(provObj, distInput ? distInput.value : '');
+      if (!distObj || !distObj.id) return Promise.resolve([]);
+      if (loadedDistrictId === distObj.id && currentNeighborhoods.length) {
+        return Promise.resolve(currentNeighborhoods);
+      }
+      return loadNeighborhoods(distObj.id).then(function(list) {
+        currentNeighborhoods = list;
+        loadedDistrictId = distObj.id;
+        if (subController) subController.refresh();
+        if (neighController) neighController.refresh();
+        return list;
+      });
+    }
+
     function applyGeoPayload(data, overwriteAll) {
       if (!data) return;
       if (data.province && provInput && (overwriteAll || !provInput.value.trim() || data.province !== provInput.value)) {
@@ -240,7 +423,12 @@
         provInput.value = matched ? matched.name : data.province;
         selectedProvince = matched;
       }
-      if (data.district && distInput) distInput.value = data.district;
+      if (data.district && distInput) {
+        var dMatched = findDistrictObj(selectedProvince, data.district);
+        distInput.value = dMatched ? dMatched.name : data.district;
+        selectedDistrict = dMatched;
+        if (dMatched) ensureNeighborhoodsLoaded();
+      }
       if (subInput && (data.subdistrict || data.district)) {
         subInput.value = data.subdistrict || data.district;
       }
@@ -248,14 +436,57 @@
       if (streetInput && data.street) streetInput.value = data.street;
     }
 
+    function buildBaseLayer() {
+      var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      if (isSatellite) {
+        var imagery = window.L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 18, maxZoom: 19, attribution: 'Tiles &copy; Esri' }
+        );
+        var labels = window.L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 18, maxZoom: 19, attribution: '&copy; Esri' }
+        );
+        return window.L.layerGroup([imagery, labels]);
+      }
+      if (isDark) {
+        var darkBase = window.L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 16, maxZoom: 19, attribution: 'Tiles &copy; Esri' }
+        );
+        var darkRef = window.L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+          { maxNativeZoom: 16, maxZoom: 19, attribution: '&copy; Esri' }
+        );
+        return window.L.layerGroup([darkBase, darkRef]);
+      }
+      return window.L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        { maxNativeZoom: 18, maxZoom: 19, attribution: 'Tiles &copy; Esri' }
+      );
+    }
+
+    function syncTileLayer() {
+      if (!map) return;
+      if (activeTileGroup) {
+        map.removeLayer(activeTileGroup);
+      }
+      activeTileGroup = buildBaseLayer();
+      activeTileGroup.addTo(map);
+      if (layerBtn) {
+        layerBtn.textContent = t(isSatellite ? 'Map View' : 'Satellite');
+        layerBtn.classList.toggle('active', isSatellite);
+      }
+    }
+
     function movePin(lat, lon, zoom, shouldReverse) {
       updateCoords(lat, lon);
       if (map && marker) {
         marker.setLatLng([lat, lon]);
         if (zoom) {
-          map.setView([lat, lon], zoom);
+          map.flyTo([lat, lon], zoom, { duration: 0.65 });
         } else {
-          map.panTo([lat, lon]);
+          map.panTo([lat, lon], { animate: true });
         }
       }
       if (shouldReverse) {
@@ -265,7 +496,8 @@
           .then(function(data) {
             if (data && !data.error) {
               applyGeoPayload(data, true);
-              setStatus('Location pinned: ' + [data.street, data.neighborhood, data.district, data.province].filter(Boolean).join(', '));
+              var summary = [data.street, data.neighborhood, data.district, data.province].filter(Boolean).join(', ');
+              if (statusEl) statusEl.textContent = t('Pinned') + ': ' + summary;
             } else {
               setStatus('Coordinates saved; edit street or neighborhood manually if needed.');
             }
@@ -280,21 +512,18 @@
       if (mapInitDone || !mapCanvas || typeof window.L === 'undefined') return;
       mapInitDone = true;
 
-      if (window.L.Icon && window.L.Icon.Default) {
-        window.L.Icon.Default.mergeOptions({
-          iconUrl: '/static/vendor/leaflet/images/marker-icon.png',
-          iconRetinaUrl: '/static/vendor/leaflet/images/marker-icon-2x.png',
-          shadowUrl: '/static/vendor/leaflet/images/marker-shadow.png'
-        });
-      }
+      map = window.L.map(mapCanvas, { scrollWheelZoom: false, zoomControl: false }).setView([initLat, initLon], 13);
+      window.L.control.zoom({ position: 'bottomright' }).addTo(map);
+      syncTileLayer();
 
-      map = window.L.map(mapCanvas, { scrollWheelZoom: false }).setView([initLat, initLon], 12);
-      window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors'
-      }).addTo(map);
+      var pinIcon = window.L.divIcon({
+        className: 'bf-map-pin-icon',
+        html: '<div class="bf-map-pin"><span class="bf-map-pin-pulse"></span><span class="bf-map-pin-body"></span></div>',
+        iconSize: [34, 42],
+        iconAnchor: [17, 42]
+      });
 
-      marker = window.L.marker([initLat, initLon], { draggable: true }).addTo(map);
+      marker = window.L.marker([initLat, initLon], { draggable: true, icon: pinIcon }).addTo(map);
       updateCoords(initLat, initLon);
 
       map.on('click', function(ev) {
@@ -304,13 +533,18 @@
         var pos = marker.getLatLng();
         movePin(pos.lat, pos.lng, null, true);
       });
+
+      if (!themeObserver) {
+        themeObserver = new MutationObserver(function() {
+          if (!isSatellite) syncTileLayer();
+        });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
     }
 
     var parentDetails = box.closest('details');
     if (parentDetails) {
-      if (parentDetails.open) {
-        ensureMap();
-      }
+      if (parentDetails.open) ensureMap();
       parentDetails.addEventListener('toggle', function() {
         if (parentDetails.open) {
           ensureMap();
@@ -323,22 +557,39 @@
       ensureMap();
     }
 
+    if (layerBtn) {
+      layerBtn.addEventListener('click', function() {
+        isSatellite = !isSatellite;
+        ensureMap();
+        syncTileLayer();
+      });
+    }
+
     loadLocations().then(function(list) {
       provinces = Array.isArray(list) ? list : [];
       if (provInput && provInput.value) {
         selectedProvince = findProvinceObj(provInput.value);
+        if (distInput && distInput.value) {
+          selectedDistrict = findDistrictObj(selectedProvince, distInput.value);
+          if (selectedDistrict) ensureNeighborhoodsLoaded();
+        }
       }
 
       attachAutocomplete(provInput, {
         getItems: function() { return provinces; },
         getLabel: function(p) { return p.name; },
-        getMeta: function(p) { return String(p.plate).padStart(2, '0') + ' · ' + p.districts.length + ' districts'; },
+        getMeta: function(p) { return String(p.plate).padStart(2, '0') + ' · ' + p.districts.length + ' ' + t('districts'); },
         onSelect: function(p) {
           selectedProvince = p;
+          selectedDistrict = null;
+          currentNeighborhoods = [];
+          loadedDistrictId = null;
           if (distInput) distInput.value = '';
+          if (subInput) subInput.value = '';
+          if (neighInput) neighInput.value = '';
           ensureMap();
           movePin(p.lat, p.lon, 10, false);
-          setStatus('Selected ' + p.name + ' (' + p.districts.length + ' districts available).');
+          if (statusEl) statusEl.textContent = p.name + ' (' + p.districts.length + ' ' + t('districts') + ')';
           if (distInput) distInput.focus();
         }
       });
@@ -358,39 +609,117 @@
           var merged = [];
           for (var i = 0; i < provinces.length; i++) {
             for (var j = 0; j < provinces[i].districts.length; j++) {
-              merged.push({ name: provinces[i].districts[j], prov: provinces[i] });
+              merged.push({ id: provinces[i].districts[j].id, name: provinces[i].districts[j].name, prov: provinces[i] });
             }
           }
           return merged;
         },
-        getLabel: function(d) { return typeof d === 'string' ? d : d.name; },
-        getMeta: function(d) { return typeof d === 'string' ? (selectedProvince ? selectedProvince.name : '') : d.prov.name; },
+        getLabel: function(d) { return d.name; },
+        getMeta: function(d) { return d.prov ? d.prov.name : (selectedProvince ? selectedProvince.name : ''); },
         onSelect: function(d) {
-          var distName = typeof d === 'string' ? d : d.name;
-          if (typeof d !== 'string' && d.prov && provInput) {
+          if (d.prov && provInput) {
             selectedProvince = d.prov;
             provInput.value = d.prov.name;
           }
-          if (subInput && !subInput.value.trim()) {
-            subInput.value = distName;
-          }
+          selectedDistrict = d;
+          currentNeighborhoods = [];
+          loadedDistrictId = null;
+          if (subInput) subInput.value = '';
+          if (neighInput) neighInput.value = '';
+
           var provName = selectedProvince ? selectedProvince.name : (provInput ? provInput.value : '');
-          setStatus('Centering map on ' + distName + '...');
-          fetch('/api/geo/search?q=' + encodeURIComponent(distName) + '&province=' + encodeURIComponent(provName))
+          setStatus('Loading neighborhoods & centering map...');
+          loadNeighborhoods(d.id).then(function(nbList) {
+            currentNeighborhoods = nbList;
+            loadedDistrictId = d.id;
+            if (subController) subController.refresh();
+            if (neighController) neighController.refresh();
+            if (statusEl && nbList.length) {
+              statusEl.textContent = d.name + ' · ' + nbList.length + ' ' + t('neighborhoods ready');
+            }
+          });
+
+          fetch('/api/geo/search?q=' + encodeURIComponent(d.name) + '&province=' + encodeURIComponent(provName))
             .then(function(r) { return r.ok ? r.json() : []; })
             .then(function(items) {
               if (items && items.length && items[0].lat && items[0].lon) {
                 ensureMap();
                 movePin(parseFloat(items[0].lat), parseFloat(items[0].lon), 13, false);
-                setStatus('Map centered on ' + distName + ', ' + provName + '. Click map or search a street.');
               } else if (selectedProvince) {
                 ensureMap();
                 movePin(selectedProvince.lat, selectedProvince.lon, 11, false);
               }
             })
             .catch(function() {});
+
+          if (subInput) subInput.focus();
         }
       });
+
+      subController = attachAutocomplete(subInput, {
+        emptyMessage: 'Select a district first to list official subdistricts & neighborhoods.',
+        onFocus: function() { ensureNeighborhoodsLoaded(); },
+        getItems: function() { return currentNeighborhoods; },
+        getLabel: function(n) { return n; },
+        onSelect: function(n) {
+          var provName = selectedProvince ? selectedProvince.name : (provInput ? provInput.value : '');
+          var distName = selectedDistrict ? selectedDistrict.name : (distInput ? distInput.value : '');
+          if (neighInput && !neighInput.value.trim()) {
+            neighInput.value = n;
+          }
+          fetch('/api/geo/search?q=' + encodeURIComponent(n) + '&district=' + encodeURIComponent(distName) + '&province=' + encodeURIComponent(provName))
+            .then(function(r) { return r.ok ? r.json() : []; })
+            .then(function(items) {
+              if (items && items.length && items[0].lat && items[0].lon) {
+                ensureMap();
+                movePin(parseFloat(items[0].lat), parseFloat(items[0].lon), 15, false);
+              }
+            })
+            .catch(function() {});
+        }
+      });
+
+      neighController = attachAutocomplete(neighInput, {
+        emptyMessage: 'Select a district first to list official neighborhoods.',
+        onFocus: function() { ensureNeighborhoodsLoaded(); },
+        getItems: function() { return currentNeighborhoods; },
+        getLabel: function(n) { return n; },
+        onSelect: function(n) {
+          var provName = selectedProvince ? selectedProvince.name : (provInput ? provInput.value : '');
+          var distName = selectedDistrict ? selectedDistrict.name : (distInput ? distInput.value : '');
+          if (subInput && !subInput.value.trim()) {
+            subInput.value = n;
+          }
+          fetch('/api/geo/search?q=' + encodeURIComponent(n + ' Mahallesi') + '&district=' + encodeURIComponent(distName) + '&province=' + encodeURIComponent(provName))
+            .then(function(r) { return r.ok ? r.json() : []; })
+            .then(function(items) {
+              if (items && items.length && items[0].lat && items[0].lon) {
+                ensureMap();
+                movePin(parseFloat(items[0].lat), parseFloat(items[0].lon), 15, false);
+              }
+            })
+            .catch(function() {});
+        }
+      });
+
+      attachStreetAutocomplete(
+        streetInput,
+        function() {
+          return {
+            province: provInput ? provInput.value.trim() : '',
+            district: distInput ? distInput.value.trim() : ''
+          };
+        },
+        function(item) {
+          if (item.lat && item.lon) {
+            ensureMap();
+            movePin(parseFloat(item.lat), parseFloat(item.lon), 17, false);
+          }
+          applyGeoPayload(item, false);
+          if (streetInput && item.street) streetInput.value = item.street;
+          setStatus('Address filled from map search.');
+        }
+      );
     });
 
     if (searchInput && searchMenu) {
@@ -417,7 +746,7 @@
             .then(function(items) {
               lastSearchResults = Array.isArray(items) ? items : [];
               if (!lastSearchResults.length) {
-                searchMenu.innerHTML = '<div class="ac-empty">No street/place found. Try clicking on the map.</div>';
+                searchMenu.innerHTML = '<div class="ac-empty">' + escapeHtml(t('No street/place found. Try clicking on the map.')) + '</div>';
                 searchMenu.hidden = false;
                 return;
               }
@@ -432,9 +761,7 @@
                 .join('');
               searchMenu.hidden = false;
             })
-            .catch(function() {
-              closeSearchMenu();
-            });
+            .catch(function() { closeSearchMenu(); });
         }, 350);
       });
 

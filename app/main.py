@@ -61,7 +61,7 @@ _SENSITIVE_SQL_PATHS = {"/login", "/register", "/profile/password"}
 
 _CSP_HEADER = (
     "default-src 'self'; "
-    "img-src 'self' data: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+    "img-src 'self' data: https://*.tile.openstreetmap.org https://server.arcgisonline.com; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "script-src 'self' 'unsafe-inline'; "
@@ -586,23 +586,26 @@ _NOMINATIM_HEADERS = {
 }
 
 
-def _geo_cache_get(key: str):
+_TR_SORT_MAP = str.maketrans("ÇĞIİÖŞÜçğıöşü", "cgiiosucgiosu")
+
+
+def _geo_cache_get(key: str, ttl: int = _GEO_CACHE_TTL_SECONDS):
     now = time.time()
     with _geo_cache_lock:
         entry = _geo_cache.get(key)
         if not entry:
             return None
         ts, payload = entry
-        if now - ts > _GEO_CACHE_TTL_SECONDS:
+        if now - ts > ttl:
             _geo_cache.pop(key, None)
             return None
         return payload
 
 
-def _geo_cache_set(key: str, payload) -> None:
+def _geo_cache_set(key: str, payload, ttl: int = _GEO_CACHE_TTL_SECONDS) -> None:
     now = time.time()
     with _geo_cache_lock:
-        expired = [k for k, (ts, _) in list(_geo_cache.items()) if now - ts > _GEO_CACHE_TTL_SECONDS]
+        expired = [k for k, (ts, _) in list(_geo_cache.items()) if now - ts > ttl]
         for k in expired:
             _geo_cache.pop(k, None)
         while len(_geo_cache) >= _GEO_CACHE_MAX_ENTRIES:
@@ -764,6 +767,42 @@ def geo_reverse(request: Request, lat: str = "", lon: str = ""):
     except Exception as exc:
         logger.warning("Nominatim reverse failed: %s", exc)
         return JSONResponse({"lat": lat_str, "lon": lon_str, "error": "lookup_unavailable"})
+
+
+@app.get("/api/geo/neighborhoods")
+def geo_neighborhoods(request: Request, district_id: int = 0):
+    if district_id < 1 or district_id > 99999:
+        return JSONResponse({"error": "invalid_district_id"}, status_code=400)
+
+    ip = _client_ip(request)
+    bucket = f"geo:{ip}"
+    if _is_rate_limited(bucket, _GEO_RATE_WINDOW, _GEO_RATE_LIMIT):
+        return JSONResponse({"error": "rate_limited"}, status_code=429)
+    _record_rate_hit(bucket, _GEO_RATE_WINDOW)
+
+    cache_key = f"nb:{district_id}"
+    cached = _geo_cache_get(cache_key, ttl=86400)
+    if cached is not None:
+        return JSONResponse(cached)
+
+    url = f"https://turkiyeapi.dev/api/v1/districts/{district_id}"
+    try:
+        req = urllib.request.Request(url, headers=_NOMINATIM_HEADERS)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        ddata = payload.get("data") or {}
+        raw_items = (ddata.get("neighborhoods") or []) + (ddata.get("villages") or [])
+        names_set = {
+            str(item.get("name") or "").strip()
+            for item in raw_items
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        }
+        sorted_names = sorted(names_set, key=lambda s: s.translate(_TR_SORT_MAP).lower())
+        _geo_cache_set(cache_key, sorted_names, ttl=86400)
+        return JSONResponse(sorted_names)
+    except Exception as exc:
+        logger.warning("Neighborhoods lookup failed for district_id=%s: %s", district_id, exc)
+        return JSONResponse([])
 
 
 @app.get("/health")
