@@ -42,6 +42,9 @@
               </td>
               <td>
                 <span class="badge badge-{{ o.order_status | replace(' ', '') }}">{{ o.order_status }}</span>
+                {% if o.cancellation_reason %}
+                  <div style="font-size:0.78rem;color:var(--muted);margin-top:0.25rem;">Reason: {{ o.cancellation_reason }}</div>
+                {% endif %}
               </td>
             </tr>
           {% else %}

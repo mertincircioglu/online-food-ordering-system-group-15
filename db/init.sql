@@ -171,8 +171,17 @@ CREATE TABLE orders (
     payment_method          VARCHAR(30)    NOT NULL
                             CHECK (payment_method IN ('Online', 'Card at the door', 'Cash at the door')),
     order_date              TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    order_status            VARCHAR(30)    NOT NULL DEFAULT 'Order Confirmed'
-                            CHECK (order_status IN ('Order Confirmed', 'Preparing', 'On the way', 'Delivered', 'Cancelled')),
+    order_status            VARCHAR(50)    NOT NULL DEFAULT 'Order Confirmed'
+                            CHECK (order_status IN (
+                                'Order Confirmed',
+                                'Preparing',
+                                'On the way',
+                                'Delivered',
+                                'Cancelled by customer',
+                                'Cancelled by restaurant',
+                                'Cancelled because of carrier problems'
+                            )),
+    cancellation_reason     TEXT,
     estimated_delivery_time INT            NOT NULL CHECK (estimated_delivery_time > 0),
     total_price             NUMERIC(10, 2) NOT NULL CHECK (total_price >= 0),
     is_active               BOOLEAN        NOT NULL DEFAULT TRUE

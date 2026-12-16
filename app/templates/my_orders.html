@@ -13,6 +13,12 @@
 </div>
 
 {% if orders %}
+  <datalist id="customerCancelReasons">
+    <option value="Changed my mind">
+    <option value="Ordered by mistake">
+    <option value="Wrong delivery address">
+    <option value="Delivery taking too long">
+  </datalist>
   <div style="display:flex;flex-direction:column;gap:1.15rem;">
     {% for o in orders %}
       {% set step_idx = 1 if o.order_status == 'Order Confirmed' else (2 if o.order_status == 'Preparing' else (3 if o.order_status == 'On the way' else (4 if o.order_status == 'Delivered' else 0))) %}
@@ -87,20 +93,27 @@
                 </form>
               </details>
 
-              <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel Order #{{ o.order_id }}?" style="margin:0;">
-                <button type="submit" class="btn btn-danger btn-sm">
-                  Cancel Order
-                </button>
-              </form>
+              <details style="min-width:250px;">
+                <summary style="color:#991b1b;">Cancel Order</summary>
+                <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel Order #{{ o.order_id }}?" style="margin-top:0.65rem;display:flex;flex-direction:column;gap:0.5rem;">
+                  <input type="text" name="cancellation_reason" list="customerCancelReasons" class="form-control" required minlength="3" maxlength="500" placeholder="Reason for cancelling (required)..." />
+                  <button type="submit" class="btn btn-danger btn-sm">Confirm Cancellation</button>
+                </form>
+              </details>
             </div>
           {% elif o.can_late_cancel %}
             <div class="danger-box" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
               <span style="font-size:0.86rem;">More than 1 hour has passed since ordering without delivery. Per platform policy, you may cancel this order.</span>
-              <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel delayed Order #{{ o.order_id }}?" style="margin:0;">
+              <form method="post" action="/my-orders/{{ o.order_id }}/delete" data-confirm="Cancel delayed Order #{{ o.order_id }}?" style="margin:0;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+                <input type="text" name="cancellation_reason" list="customerCancelReasons" class="form-control" required minlength="3" maxlength="500" placeholder="Reason (e.g. Order delayed over 1 hour)" style="max-width:280px;" />
                 <button type="submit" class="btn btn-danger btn-sm">
                   Cancel Delayed Order (&gt;1h)
                 </button>
               </form>
+            </div>
+          {% elif o.order_status.startswith('Cancelled') %}
+            <div class="danger-box" style="font-size:0.86rem;">
+              <strong>Cancellation Reason:</strong> {{ o.cancellation_reason or 'Not specified' }}
             </div>
           {% elif o.order_status == 'Delivered' %}
             {% if o.restaurant_review_id %}

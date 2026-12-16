@@ -46,7 +46,7 @@
        r.name AS restaurant_name,
        CASE WHEN o.delivery_type = 'Pick_up' THEN 'Self Pick-up'
             ELSE COALESCE(a.district || ', ' || a.neighborhood, 'Address removed') END AS delivery_location,
-       o.delivery_type, o.payment_method, o.order_status,
+       o.delivery_type, o.payment_method, o.order_status, o.cancellation_reason,
        STRING_AGG(p.product_name || ' (x' || oi.quantity || ')', ', ' ORDER BY p.product_name) AS ordered_products,
        o.total_price
 FROM orders o
@@ -58,7 +58,7 @@ INNER JOIN product p      ON oi.product_id         = p.product_id
 LEFT  JOIN address a      ON o.delivery_address_id = a.address_id
 WHERE o.is_active = TRUE
 GROUP BY o.order_id, m.first_name, m.last_name, r.name, a.district, a.neighborhood,
-         o.delivery_type, o.payment_method, o.order_status, o.total_price
+         o.delivery_type, o.payment_method, o.order_status, o.cancellation_reason, o.total_price
 ORDER BY o.order_date DESC;</pre>
     </details>
     <div class="table-wrap" style="margin-top:0.75rem;">
@@ -82,7 +82,12 @@ ORDER BY o.order_date DESC;</pre>
               <td>{{ row.restaurant_name }}</td>
               <td style="font-size:0.84rem;">{{ row.delivery_location }}<div style="color:var(--muted);">{{ row.delivery_type | replace('_', ' ') }} · {{ row.payment_method }}</div></td>
               <td style="font-size:0.84rem;">{{ row.ordered_products }}</td>
-              <td><span class="badge badge-{{ row.order_status | replace(' ', '') }}">{{ row.order_status }}</span></td>
+              <td>
+                <span class="badge badge-{{ row.order_status | replace(' ', '') }}">{{ row.order_status }}</span>
+                {% if row.cancellation_reason %}
+                  <div style="font-size:0.75rem;color:var(--muted);margin-top:0.2rem;">{{ row.cancellation_reason }}</div>
+                {% endif %}
+              </td>
               <td><strong>{{ "%.2f"|format(row.total_price) }} TL</strong></td>
             </tr>
           {% else %}
@@ -113,7 +118,7 @@ ORDER BY o.order_date DESC;</pre>
        COALESCE(ROUND(AVG(o.total_price), 2), 0.00) AS avg_order_value,
        COALESCE(rev_stats.derived_rating, 0.00) AS derived_rating
 FROM restaurant r
-LEFT JOIN orders o ON r.restaurant_id = o.restaurant_id AND o.order_status &lt;&gt; 'Cancelled' AND o.is_active = TRUE
+LEFT JOIN orders o ON r.restaurant_id = o.restaurant_id AND o.order_status NOT LIKE 'Cancelled%' AND o.is_active = TRUE
 LEFT JOIN (SELECT restaurant_id, ROUND(AVG(rating), 2) AS derived_rating FROM restaurant_review WHERE is_active = TRUE GROUP BY restaurant_id) rev_stats
        ON r.restaurant_id = rev_stats.restaurant_id
 LEFT JOIN (SELECT restaurant_id, STRING_AGG(cuisine_type, ', ' ORDER BY cuisine_type) AS cuisine_list FROM restaurant_cuisine WHERE is_active = TRUE GROUP BY restaurant_id) cuisines
@@ -169,16 +174,16 @@ ORDER BY total_revenue DESC, derived_rating DESC;</pre>
        COUNT(o.order_id) AS order_count, SUM(o.total_price) AS total_spent,
        ROUND((
            SELECT AVG(customer_total)
-           FROM (SELECT SUM(total_price) AS customer_total FROM orders WHERE order_status &lt;&gt; 'Cancelled' AND is_active = TRUE GROUP BY customer_id) AS sub_avg
+           FROM (SELECT SUM(total_price) AS customer_total FROM orders WHERE order_status NOT LIKE 'Cancelled%' AND is_active = TRUE GROUP BY customer_id) AS sub_avg
        ), 2) AS platform_avg_spending
 FROM customer c
 INNER JOIN member m ON c.member_id   = m.member_id
 INNER JOIN orders o ON c.customer_id = o.customer_id
-WHERE o.order_status &lt;&gt; 'Cancelled' AND o.is_active = TRUE
+WHERE o.order_status NOT LIKE 'Cancelled%' AND o.is_active = TRUE
 GROUP BY c.customer_id, m.email, m.first_name, m.last_name
 HAVING SUM(o.total_price) &gt; (
     SELECT AVG(customer_total)
-    FROM (SELECT SUM(total_price) AS customer_total FROM orders WHERE order_status &lt;&gt; 'Cancelled' AND is_active = TRUE GROUP BY customer_id) AS avg_calc
+    FROM (SELECT SUM(total_price) AS customer_total FROM orders WHERE order_status NOT LIKE 'Cancelled%' AND is_active = TRUE GROUP BY customer_id) AS avg_calc
 )
 ORDER BY total_spent DESC;</pre>
     </details>

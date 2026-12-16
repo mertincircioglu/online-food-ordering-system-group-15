@@ -880,6 +880,9 @@ html[data-theme="dark"] .rating-pill {
 .badge-active,
 .badge-discount         { background: #dcfce7; color: #166534; }
 .badge-Cancelled,
+.badge-Cancelledbycustomer,
+.badge-Cancelledbyrestaurant,
+.badge-Cancelledbecauseofcarrierproblems,
 .badge-inactive         { background: #fee2e2; color: #991b1b; }
 
 html[data-theme="dark"] .badge-admin            { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; }
@@ -894,6 +897,9 @@ html[data-theme="dark"] .badge-Delivered,
 html[data-theme="dark"] .badge-active,
 html[data-theme="dark"] .badge-discount         { background: rgba(16, 185, 129, 0.2); color: #a7f3d0; }
 html[data-theme="dark"] .badge-Cancelled,
+html[data-theme="dark"] .badge-Cancelledbycustomer,
+html[data-theme="dark"] .badge-Cancelledbyrestaurant,
+html[data-theme="dark"] .badge-Cancelledbecauseofcarrierproblems,
 html[data-theme="dark"] .badge-inactive         { background: rgba(239, 68, 68, 0.22); color: #fecaca; }
 
 .row-passive td:not(:last-child) {

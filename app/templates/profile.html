@@ -154,18 +154,27 @@
     <div class="card-body">
       <h3 style="margin:0 0 1rem;">Saved Payment Methods ({{ saved_payments | length }})</h3>
       {% for pay in saved_payments %}
-        <div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem 1rem;margin-bottom:0.75rem;display:flex;justify-content:space-between;align-items:center;">
-          <span class="meta-item" style="font-size:0.9rem;font-weight:600;">{{ icon('credit-card', 16) }} {{ pay.saved_payment_info }}</span>
-          <form method="post" action="/profile/payments/{{ pay.payment_info_id }}/delete" style="margin:0;">
-            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-          </form>
+        <div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem 1rem;margin-bottom:0.75rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;">
+            <span class="meta-item" style="font-size:0.9rem;font-weight:600;">{{ icon('credit-card', 16) }} {{ pay.saved_payment_info }}</span>
+            <form method="post" action="/profile/payments/{{ pay.payment_info_id }}/delete" style="margin:0;">
+              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+            </form>
+          </div>
+          <details style="margin-top:0.55rem;">
+            <summary>Edit Payment Method</summary>
+            <form method="post" action="/profile/payments/{{ pay.payment_info_id }}/update" style="margin-top:0.6rem;display:flex;gap:0.5rem;">
+              <input name="saved_payment_info" value="{{ pay.saved_payment_info }}" maxlength="120" class="form-control" required />
+              <button type="submit" class="btn btn-dark btn-sm">Save</button>
+            </form>
+          </details>
         </div>
       {% else %}
         <p style="color:var(--muted);font-size:0.9rem;">No saved payment methods yet.</p>
       {% endfor %}
 
       <form method="post" action="/profile/payments/create" style="margin-top:1rem;display:flex;gap:0.5rem;">
-        <input name="saved_payment_info" class="form-control" placeholder="e.g. Mastercard ending in 1234" required />
+        <input name="saved_payment_info" maxlength="120" class="form-control" placeholder="e.g. Mastercard ending in 1234" required />
         <button type="submit" class="btn btn-dark btn-sm">Add</button>
       </form>
     </div>

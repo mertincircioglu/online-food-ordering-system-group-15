@@ -345,7 +345,26 @@ def cleanup_restaurant_banner(restaurant_id: int) -> None:
 
 DELIVERY_TYPES = ["Platform_carrier", "Restaurant_carrier", "Pick_up"]
 PAYMENT_METHODS = ["Online", "Card at the door", "Cash at the door"]
-ORDER_STATUSES = ["Order Confirmed", "Preparing", "On the way", "Delivered", "Cancelled"]
+CANCELLED_STATUSES = (
+    "Cancelled by customer",
+    "Cancelled by restaurant",
+    "Cancelled because of carrier problems",
+)
+ORDER_STATUSES = [
+    "Order Confirmed",
+    "Preparing",
+    "On the way",
+    "Delivered",
+    *CANCELLED_STATUSES,
+]
+MANAGER_ORDER_STATUSES = [
+    "Order Confirmed",
+    "Preparing",
+    "On the way",
+    "Delivered",
+    "Cancelled by restaurant",
+    "Cancelled because of carrier problems",
+]
 PRODUCT_CATEGORIES = ["Main Course", "Drinks", "Sweets", "Other"]
 DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 GENDERS = ["Male", "Female", "Other", "Prefer not to say"]
@@ -816,9 +835,34 @@ def home(
     cuisine: Optional[str] = None,
     delivery_type: Optional[str] = None,
     sort: Optional[str] = None,
+    open_now: Optional[str] = None,
+    min_rating: Optional[str] = None,
+    max_min_order: Optional[str] = None,
 ):
     delivery_type = delivery_type if delivery_type in DELIVERY_TYPES else None
     selected_sort = sort if sort in SORT_OPTIONS else "rating"
+    open_now_only = (open_now == "1")
+    rating_options = [("4.5", "4.5+ ★"), ("4.0", "4.0+ ★"), ("3.5", "3.5+ ★"), ("3.0", "3.0+ ★")]
+    min_order_options = [("100", "≤ 100 TL"), ("150", "≤ 150 TL"), ("200", "≤ 200 TL"), ("250", "≤ 250 TL")]
+
+    min_rating_val = safe_decimal(min_rating) if min_rating else None
+    if min_rating_val is None or min_rating_val <= Decimal("0") or min_rating_val > Decimal("5"):
+        min_rating_val = None
+        selected_min_rating = ""
+    elif (min_rating_val * 10) == int(min_rating_val * 10):
+        selected_min_rating = f"{min_rating_val:.1f}"
+    else:
+        selected_min_rating = str(min_rating_val)
+
+    max_min_order_val = safe_decimal(max_min_order) if max_min_order else None
+    if max_min_order_val is None or max_min_order_val <= Decimal("0") or max_min_order_val > MAX_MONEY_AMOUNT:
+        max_min_order_val = None
+        selected_max_min_order = ""
+    elif max_min_order_val == max_min_order_val.to_integral_value():
+        selected_max_min_order = str(int(max_min_order_val))
+    else:
+        selected_max_min_order = str(max_min_order_val)
+
     now_tr = datetime.now(ANKARA_TZ)
     today_day = now_tr.strftime("%A")
     prev_day = (now_tr - timedelta(days=1)).strftime("%A")
@@ -901,6 +945,12 @@ def home(
             )
         """
         params.append(delivery_type)
+    if min_rating_val is not None:
+        query += " AND COALESCE(rev_stats.avg_rating, 0.0) >= %s "
+        params.append(min_rating_val)
+    if max_min_order_val is not None:
+        query += " AND r.min_order_amount <= %s "
+        params.append(max_min_order_val)
     q_clean = (q or "").strip()
     if q_clean:
         like = f"%{q_clean.lower()}%"
@@ -936,6 +986,8 @@ def home(
         )
         r["is_open"] = is_open
         r["hours_label"] = hours_label
+    if open_now_only:
+        restaurants = [r for r in restaurants if r["is_open"]]
 
     stats = fetch_one(
         """
@@ -957,6 +1009,11 @@ def home(
             "search_query": q_clean,
             "selected_sort": selected_sort,
             "sort_options": [(k, label) for k, (label, _) in SORT_OPTIONS.items()],
+            "open_now_only": open_now_only,
+            "selected_min_rating": selected_min_rating,
+            "selected_max_min_order": selected_max_min_order,
+            "rating_options": rating_options,
+            "min_order_options": min_order_options,
             "stats": stats,
         },
     )
@@ -1386,38 +1443,47 @@ def update_my_order(
 
 
 @app.post("/my-orders/{order_id}/delete")
-def delete_my_order(request: Request, order_id: int):
+def delete_my_order(
+    request: Request,
+    order_id: int,
+    cancellation_reason: str = Form(""),
+):
     user, blocked = require_customer(request)
     if blocked:
         return blocked
 
+    reason_clean = cancellation_reason.strip()
+    if len(reason_clean) < 3 or len(reason_clean) > 500:
+        flash(request, "Please provide a cancellation reason (3 to 500 characters).", "warning")
+        return RedirectResponse("/my-orders", status_code=303)
+
     cancelled = execute_query(
         """
         UPDATE orders
-        SET order_status = 'Cancelled'
+        SET order_status = 'Cancelled by customer', cancellation_reason = %s
         WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed' AND is_active = TRUE
         """,
-        (order_id, user["customer_id"]),
+        (reason_clean, order_id, user["customer_id"]),
     )
     if cancelled:
-        flash(request, f"Order #{order_id} has been cancelled.", "info")
+        flash(request, f"Order #{order_id} cancelled by customer (reason recorded).", "info")
         return RedirectResponse("/my-orders", status_code=303)
 
     # Business Rule: customer may cancel if >= 1 hour passed and order is still not Delivered
     late_cancelled = execute_query(
         """
         UPDATE orders
-        SET order_status = 'Cancelled'
+        SET order_status = 'Cancelled by customer', cancellation_reason = %s
         WHERE order_id = %s
           AND customer_id = %s
           AND order_status IN ('Preparing', 'On the way')
           AND is_active = TRUE
           AND EXTRACT(EPOCH FROM (NOW() - order_date)) >= 3600
         """,
-        (order_id, user["customer_id"]),
+        (reason_clean, order_id, user["customer_id"]),
     )
     if late_cancelled:
-        flash(request, f"Delayed Order #{order_id} (>1 hour) has been cancelled.", "info")
+        flash(request, f"Delayed Order #{order_id} (>1 hour) cancelled by customer (reason recorded).", "info")
     else:
         flash(
             request,
@@ -1874,8 +1940,8 @@ def customer_payment_create(request: Request, saved_payment_info: str = Form(...
         return blocked
 
     info_clean = saved_payment_info.strip()
-    if not info_clean:
-        flash(request, "Payment method label cannot be empty.", "error")
+    if not info_clean or len(info_clean) > 120:
+        flash(request, "Payment method label must be between 1 and 120 characters.", "error")
         return RedirectResponse("/profile", status_code=303)
 
     execute_query(
@@ -1883,6 +1949,36 @@ def customer_payment_create(request: Request, saved_payment_info: str = Form(...
         (user["customer_id"], info_clean),
     )
     flash(request, "Saved payment method added.", "success")
+    return RedirectResponse("/profile", status_code=303)
+
+
+@app.post("/profile/payments/{payment_info_id}/update")
+def customer_payment_update(
+    request: Request,
+    payment_info_id: int,
+    saved_payment_info: str = Form(...),
+):
+    user, blocked = require_customer(request)
+    if blocked:
+        return blocked
+
+    info_clean = saved_payment_info.strip()
+    if not info_clean or len(info_clean) > 120:
+        flash(request, "Payment method label must be between 1 and 120 characters.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
+    updated = execute_query(
+        """
+        UPDATE customer_payment_info
+        SET saved_payment_info = %s
+        WHERE payment_info_id = %s AND customer_id = %s AND is_active = TRUE
+        """,
+        (info_clean, payment_info_id, user["customer_id"]),
+    )
+    if updated:
+        flash(request, "Saved payment method updated.", "success")
+    else:
+        flash(request, "Payment method not found.", "warning")
     return RedirectResponse("/profile", status_code=303)
 
 
@@ -1931,7 +2027,7 @@ def manager_dashboard(request: Request):
     kpis = fetch_one(
         """
         SELECT
-            COALESCE(SUM(total_price) FILTER (WHERE order_status <> 'Cancelled'), 0) AS revenue,
+            COALESCE(SUM(total_price) FILTER (WHERE order_status NOT LIKE 'Cancelled%%'), 0) AS revenue,
             COUNT(*) AS order_count,
             (SELECT COUNT(*) FROM product WHERE restaurant_id = %s AND is_active = TRUE) AS product_count
         FROM orders
@@ -2322,7 +2418,7 @@ def manager_orders(request: Request):
     return render(
         request,
         "manager/orders.html",
-        {"active_nav": "orders", "orders": orders, "order_statuses": ORDER_STATUSES},
+        {"active_nav": "orders", "orders": orders, "order_statuses": MANAGER_ORDER_STATUSES},
     )
 
 
@@ -2350,7 +2446,7 @@ def manager_past_orders(request: Request):
         LEFT  JOIN order_items oi ON o.order_id            = oi.order_id
         LEFT  JOIN product p      ON oi.product_id         = p.product_id
         WHERE o.restaurant_id = %s
-          AND o.order_status IN ('Delivered', 'Cancelled')
+          AND (o.order_status = 'Delivered' OR o.order_status LIKE 'Cancelled%%')
           AND o.is_active = TRUE
         GROUP BY o.order_id, m.first_name, m.last_name, m.phone_number, a.address_id
         ORDER BY o.order_date DESC
@@ -2365,19 +2461,24 @@ def manager_past_orders(request: Request):
 
 
 @app.post("/manager/orders/{order_id}/update")
-def manager_order_update(request: Request, order_id: int, order_status: str = Form(...)):
+def manager_order_update(
+    request: Request,
+    order_id: int,
+    order_status: str = Form(...),
+    cancellation_reason: str = Form(""),
+):
     user, blocked = require_manager(request)
     if blocked:
         return blocked
 
-    if order_status not in ORDER_STATUSES:
+    if order_status not in MANAGER_ORDER_STATUSES:
         flash(request, "Invalid order status selected.", "error")
         return RedirectResponse("/manager/orders", status_code=303)
 
     allowed_next = {
-        "Order Confirmed": {"Preparing", "On the way", "Delivered", "Cancelled"},
-        "Preparing": {"On the way", "Delivered", "Cancelled"},
-        "On the way": {"Delivered", "Cancelled"},
+        "Order Confirmed": {"Preparing", "On the way", "Delivered", "Cancelled by restaurant", "Cancelled because of carrier problems"},
+        "Preparing": {"On the way", "Delivered", "Cancelled by restaurant", "Cancelled because of carrier problems"},
+        "On the way": {"Delivered", "Cancelled by restaurant", "Cancelled because of carrier problems"},
     }
     current = fetch_one(
         "SELECT order_status FROM orders WHERE order_id = %s AND restaurant_id = %s AND is_active = TRUE",
@@ -2394,20 +2495,27 @@ def manager_order_update(request: Request, order_id: int, order_status: str = Fo
         flash(request, f"Cannot move order #{order_id} backward from '{cur_status}' to '{order_status}'.", "error")
         return RedirectResponse("/manager/orders", status_code=303)
 
+    reason_clean = None
+    if order_status in CANCELLED_STATUSES:
+        reason_clean = cancellation_reason.strip()
+        if len(reason_clean) < 3 or len(reason_clean) > 500:
+            flash(request, "Please provide a cancellation reason (3 to 500 characters) when cancelling an order.", "error")
+            return RedirectResponse("/manager/orders", status_code=303)
+
     updated = execute_query(
         """
         UPDATE orders
-        SET order_status = %s
+        SET order_status = %s, cancellation_reason = %s
         WHERE order_id = %s
           AND restaurant_id = %s
           AND order_status = %s
           AND is_active = TRUE
         """,
-        (order_status, order_id, user["managed_restaurant_id"], cur_status),
+        (order_status, reason_clean, order_id, user["managed_restaurant_id"], cur_status),
     )
     if not updated:
         flash(request, f"Order #{order_id} could not be updated (already completed/cancelled or not found).", "warning")
-    elif order_status in ("Delivered", "Cancelled"):
+    elif order_status == "Delivered" or order_status in CANCELLED_STATUSES:
         flash(request, f"Order #{order_id} marked as '{order_status}' and moved to Past Orders.", "success")
     else:
         flash(request, f"Order #{order_id} moved to '{order_status}'.", "success")
@@ -2426,7 +2534,7 @@ def admin_dashboard(request: Request):
     kpis = fetch_one(
         """
         SELECT
-            (SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE order_status <> 'Cancelled' AND is_active = TRUE) AS total_revenue,
+            (SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE order_status NOT LIKE 'Cancelled%%' AND is_active = TRUE) AS total_revenue,
             (SELECT COUNT(*) FROM orders WHERE is_active = TRUE) AS total_orders,
             (SELECT COUNT(*) FROM restaurant WHERE is_active = TRUE) AS total_restaurants,
             (SELECT COUNT(*) FROM member WHERE is_active = TRUE) AS total_members
@@ -2447,6 +2555,7 @@ def admin_dashboard(request: Request):
             o.delivery_type,
             o.payment_method,
             o.order_status,
+            o.cancellation_reason,
             STRING_AGG(p.product_name || ' (x' || oi.quantity || ')', ', ' ORDER BY p.product_name) AS ordered_products,
             o.total_price
         FROM orders o
@@ -2458,7 +2567,7 @@ def admin_dashboard(request: Request):
         LEFT  JOIN address a      ON o.delivery_address_id = a.address_id
         WHERE o.is_active = TRUE
         GROUP BY o.order_id, m.first_name, m.last_name, r.name, a.district, a.neighborhood,
-                 o.delivery_type, o.payment_method, o.order_status, o.total_price
+                 o.delivery_type, o.payment_method, o.order_status, o.cancellation_reason, o.total_price
         ORDER BY o.order_date DESC
         """
     )
@@ -2476,7 +2585,7 @@ def admin_dashboard(request: Request):
             COALESCE(rev_stats.derived_rating, 0.00)     AS derived_rating
         FROM restaurant r
         LEFT JOIN orders o
-               ON r.restaurant_id = o.restaurant_id AND o.order_status <> 'Cancelled' AND o.is_active = TRUE
+               ON r.restaurant_id = o.restaurant_id AND o.order_status NOT LIKE 'Cancelled%%' AND o.is_active = TRUE
         LEFT JOIN (
             SELECT restaurant_id, ROUND(AVG(rating), 2) AS derived_rating
             FROM restaurant_review
@@ -2509,21 +2618,21 @@ def admin_dashboard(request: Request):
                 FROM (
                     SELECT SUM(total_price) AS customer_total
                     FROM orders
-                    WHERE order_status <> 'Cancelled' AND is_active = TRUE
+                    WHERE order_status NOT LIKE 'Cancelled%%' AND is_active = TRUE
                     GROUP BY customer_id
                 ) AS sub_avg
             ), 2)                               AS platform_avg_spending
         FROM customer c
         INNER JOIN member m ON c.member_id   = m.member_id
         INNER JOIN orders o ON c.customer_id = o.customer_id
-        WHERE o.order_status <> 'Cancelled' AND o.is_active = TRUE
+        WHERE o.order_status NOT LIKE 'Cancelled%%' AND o.is_active = TRUE
         GROUP BY c.customer_id, m.email, m.first_name, m.last_name
         HAVING SUM(o.total_price) > (
             SELECT AVG(customer_total)
             FROM (
                 SELECT SUM(total_price) AS customer_total
                 FROM orders
-                WHERE order_status <> 'Cancelled' AND is_active = TRUE
+                WHERE order_status NOT LIKE 'Cancelled%%' AND is_active = TRUE
                 GROUP BY customer_id
             ) AS avg_calc
         )
@@ -3026,14 +3135,28 @@ def admin_orders(request: Request):
 
 
 @app.post("/admin/orders/{order_id}/update")
-def admin_order_update(request: Request, order_id: int, order_status: str = Form(...)):
+def admin_order_update(
+    request: Request,
+    order_id: int,
+    order_status: str = Form(...),
+    cancellation_reason: str = Form(""),
+):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
     if order_status not in ORDER_STATUSES:
         flash(request, "Invalid order status.", "error")
         return RedirectResponse("/admin/orders", status_code=303)
-    updated = execute_query("UPDATE orders SET order_status = %s WHERE order_id = %s", (order_status, order_id))
+    reason_clean = None
+    if order_status in CANCELLED_STATUSES:
+        reason_clean = cancellation_reason.strip()
+        if len(reason_clean) < 3 or len(reason_clean) > 500:
+            flash(request, "Please provide a cancellation reason (3 to 500 characters) when cancelling an order.", "error")
+            return RedirectResponse("/admin/orders", status_code=303)
+    updated = execute_query(
+        "UPDATE orders SET order_status = %s, cancellation_reason = %s WHERE order_id = %s",
+        (order_status, reason_clean, order_id),
+    )
     if updated:
         flash(request, f"Order #{order_id} status updated to '{order_status}'.", "success")
     else:

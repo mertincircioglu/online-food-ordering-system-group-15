@@ -41,12 +41,13 @@
                 <div style="font-size:0.78rem;color:var(--muted);">{{ o.payment_method }}</div>
               </td>
               <td>
-                <form method="post" action="/manager/orders/{{ o.order_id }}/update" class="inline-actions" style="margin:0;">
-                  <select name="order_status" class="form-control" style="width:auto;padding:0.38rem 0.6rem;font-size:0.84rem;">
+                <form method="post" action="/manager/orders/{{ o.order_id }}/update" class="inline-actions" style="margin:0;flex-wrap:wrap;">
+                  <select name="order_status" class="form-control order-status-select" style="width:auto;padding:0.38rem 0.6rem;font-size:0.84rem;">
                     {% for st in order_statuses %}
                       <option value="{{ st }}" {% if o.order_status == st %}selected{% endif %}>{{ st }}</option>
                     {% endfor %}
                   </select>
+                  <input type="text" name="cancellation_reason" class="form-control cancel-reason-input" placeholder="Cancellation reason (required)" minlength="3" maxlength="500" style="display:none;min-width:210px;padding:0.38rem 0.6rem;font-size:0.84rem;" />
                   <button type="submit" class="btn btn-dark btn-sm">Update</button>
                 </form>
               </td>
@@ -59,4 +60,16 @@
     </div>
   </div>
 </div>
+<script>
+  document.querySelectorAll('.order-status-select').forEach(function(sel) {
+    var reasonInput = sel.closest('form').querySelector('.cancel-reason-input');
+    function syncReason() {
+      var isCancel = sel.value.indexOf('Cancelled') === 0;
+      reasonInput.style.display = isCancel ? 'inline-block' : 'none';
+      reasonInput.required = isCancel;
+    }
+    sel.addEventListener('change', syncReason);
+    syncReason();
+  });
+</script>
 {% endblock %}

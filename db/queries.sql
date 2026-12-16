@@ -45,7 +45,7 @@ SELECT
     COALESCE(rev_stats.derived_rating, 0.00)        AS derived_rating
 FROM restaurant r
 LEFT JOIN orders o
-       ON r.restaurant_id = o.restaurant_id AND o.order_status <> 'Cancelled'
+       ON r.restaurant_id = o.restaurant_id AND o.order_status NOT LIKE 'Cancelled%'
 LEFT JOIN (
     SELECT restaurant_id, ROUND(AVG(rating), 2) AS derived_rating
     FROM restaurant_review
@@ -78,21 +78,21 @@ SELECT
         FROM (
             SELECT SUM(total_price) AS customer_total
             FROM orders
-            WHERE order_status <> 'Cancelled'
+            WHERE order_status NOT LIKE 'Cancelled%'
             GROUP BY customer_id
         ) AS sub_avg
     ), 2)                               AS platform_avg_spending
 FROM customer c
 INNER JOIN member m ON c.member_id   = m.member_id
 INNER JOIN orders o ON c.customer_id = o.customer_id
-WHERE o.order_status <> 'Cancelled'
+WHERE o.order_status NOT LIKE 'Cancelled%'
 GROUP BY c.customer_id, m.email, m.first_name, m.last_name
 HAVING SUM(o.total_price) > (
     SELECT AVG(customer_total)
     FROM (
         SELECT SUM(total_price) AS customer_total
         FROM orders
-        WHERE order_status <> 'Cancelled'
+        WHERE order_status NOT LIKE 'Cancelled%'
         GROUP BY customer_id
     ) AS avg_calc
 )
