@@ -51,6 +51,7 @@ def get_current_user(request: Request):
             m.last_name,
             m.phone_number,
             m.is_banned,
+            m.is_active,
             m.password_hash,
             a.admin_id,
             rm.manager_id,
@@ -77,6 +78,10 @@ def get_current_user(request: Request):
         request.state._current_user = None
         return None
     if row["is_banned"]:
+        request.session.clear()
+        request.state._current_user = None
+        return None
+    if not row["is_active"]:
         request.session.clear()
         request.state._current_user = None
         return None

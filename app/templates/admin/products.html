@@ -13,7 +13,7 @@
         <div class="form-group">
           <label>Restaurant</label>
           <select name="restaurant_id" class="form-control" required>
-            {% for r in restaurants %}
+            {% for r in active_restaurants %}
               <option value="{{ r.restaurant_id }}">{{ r.name }}</option>
             {% endfor %}
           </select>
@@ -59,12 +59,12 @@
             <th>Category</th>
             <th>Price / Discount</th>
             <th>Availability</th>
-            <th>Actions</th>
+            <th>Actions (UPDATE / ARCHIVE)</th>
           </tr>
         </thead>
         <tbody>
           {% for p in products %}
-            <tr>
+            <tr class="{% if not p.is_active %}row-passive{% endif %}">
               <td>#{{ p.product_id }}</td>
               <td>
                 <strong>{{ p.product_name }}</strong>
@@ -79,19 +79,31 @@
                 {% endif %}
               </td>
               <td>
-                {% if p.is_available %}<span class="badge badge-active">Available</span>{% else %}<span class="badge badge-inactive">Sold Out</span>{% endif %}
+                {% if not p.is_active %}
+                  <span class="badge badge-inactive">Passive</span>
+                {% elif p.is_available %}
+                  <span class="badge badge-active">Available</span>
+                {% else %}
+                  <span class="badge badge-inactive">Sold Out</span>
+                {% endif %}
               </td>
               <td>
-                <form method="post" action="/admin/products/{{ p.product_id }}/delete" data-confirm="Delete {{ p.product_name }}?" style="margin:0 0 0.45rem;">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
+                {% if p.is_active %}
+                  <form method="post" action="/admin/products/{{ p.product_id }}/delete" data-confirm="Archive {{ p.product_name }} as passive? It will be hidden from customers while preserving order history." style="margin:0 0 0.45rem;">
+                    <button type="submit" class="btn btn-danger btn-sm">Deactivate</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="/admin/products/{{ p.product_id }}/restore" style="margin:0 0 0.45rem;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                  </form>
+                {% endif %}
                 <details>
                   <summary>Edit</summary>
                   <form method="post" action="/admin/products/{{ p.product_id }}/update" style="margin-top:0.55rem;min-width:240px;">
                     <div class="form-group">
                       <label>Restaurant</label>
                       <select name="restaurant_id" class="form-control">
-                        {% for r in restaurants %}<option value="{{ r.restaurant_id }}" {% if r.restaurant_id == p.restaurant_id %}selected{% endif %}>{{ r.name }}</option>{% endfor %}
+                        {% for r in restaurants %}<option value="{{ r.restaurant_id }}" {% if r.restaurant_id == p.restaurant_id %}selected{% endif %}>{{ r.name }}{% if not r.is_active %} (Passive){% endif %}</option>{% endfor %}
                       </select>
                     </div>
                     <div class="form-group">

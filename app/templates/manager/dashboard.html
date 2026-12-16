@@ -11,6 +11,12 @@
   </div>
 </div>
 
+{% if not restaurant.is_active %}
+<div class="danger-box" style="margin-bottom:1.25rem;">
+  <strong>Passive Restaurant:</strong> Your restaurant is currently archived as passive by an administrator and hidden from customers. Historical data remains preserved.
+</div>
+{% endif %}
+
 <div class="kpi-grid">
   <div class="kpi-card">
     <div class="kpi-label">Restaurant Revenue</div>

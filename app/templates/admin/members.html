@@ -35,7 +35,7 @@
   <div class="card-body">
     <h3 style="margin:0 0 1rem;">All Members ({{ members | length }})</h3>
     <p style="margin:0 0 1rem;font-size:0.86rem;color:var(--muted);">
-      <strong>Ban</strong> blocks sign-in while preserving order &amp; review history; <strong>Delete</strong> permanently removes the member record.
+      <strong>Ban</strong> blocks sign-in while keeping the account active in listings; <strong>Deactivate</strong> archives the member as passive (blocks sign-in and preserves all order &amp; review history — no records are permanently deleted).
     </p>
     <div class="table-wrap">
       <table>
@@ -46,12 +46,12 @@
             <th>Email &amp; Phone</th>
             <th>Role &amp; Status</th>
             <th>Details</th>
-            <th>Actions (BAN / DELETE)</th>
+            <th>Actions (BAN / ARCHIVE)</th>
           </tr>
         </thead>
         <tbody>
           {% for m in members %}
-            <tr>
+            <tr class="{% if not m.is_active %}row-passive{% endif %}">
               <td>#{{ m.member_id }}</td>
               <td><strong>{{ m.first_name }}{% if m.middle_name %} {{ m.middle_name }}{% endif %} {{ m.last_name }}</strong></td>
               <td>
@@ -60,7 +60,9 @@
               </td>
               <td>
                 <span class="badge badge-{{ m.role }}">{{ m.role | upper }}</span>
-                {% if m.is_banned %}
+                {% if not m.is_active %}
+                  <span class="badge badge-inactive" style="margin-left:0.25rem;">PASSIVE</span>
+                {% elif m.is_banned %}
                   <span class="badge badge-inactive" style="margin-left:0.25rem;">BANNED</span>
                 {% else %}
                   <span class="badge badge-active" style="margin-left:0.25rem;">Active</span>
@@ -82,9 +84,15 @@
                         <button type="submit" class="btn btn-dark btn-sm">Ban</button>
                       {% endif %}
                     </form>
-                    <form method="post" action="/admin/members/{{ m.member_id }}/delete" data-confirm="Permanently delete member {{ m.email }} and all their records?" style="margin:0;">
-                      <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                    </form>
+                    {% if m.is_active %}
+                      <form method="post" action="/admin/members/{{ m.member_id }}/delete" data-confirm="Archive member {{ m.email }} as passive? They will be blocked from signing in and all records will be preserved." style="margin:0;">
+                        <button type="submit" class="btn btn-danger btn-sm">Deactivate</button>
+                      </form>
+                    {% else %}
+                      <form method="post" action="/admin/members/{{ m.member_id }}/restore" style="margin:0;">
+                        <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                      </form>
+                    {% endif %}
                   </div>
                 {% else %}
                   <span style="font-size:0.8rem;color:var(--muted);">Current user</span>

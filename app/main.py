@@ -383,7 +383,7 @@ def _get_restaurant_open_status(restaurant_id: int):
     today_day = now_tr.strftime("%A")
     prev_day = (now_tr - timedelta(days=1)).strftime("%A")
     rows = fetch_all(
-        "SELECT day, opening_time, closing_time FROM restaurant_working_hours WHERE restaurant_id = %s AND day IN (%s, %s)",
+        "SELECT day, opening_time, closing_time FROM restaurant_working_hours WHERE restaurant_id = %s AND day IN (%s, %s) AND is_active = TRUE",
         (restaurant_id, today_day, prev_day),
     )
     by_day = {r["day"]: r for r in rows}
@@ -573,7 +573,7 @@ def login_page(request: Request):
                 {
                     "op": "SELECT",
                     "sql": (
-                        "SELECT m.member_id, m.email, m.first_name, m.last_name, m.password_hash, m.is_banned,\n"
+                        "SELECT m.member_id, m.email, m.first_name, m.last_name, m.password_hash, m.is_banned, m.is_active,\n"
                         "       CASE\n"
                         "           WHEN a.admin_id IS NOT NULL THEN 'admin'\n"
                         "           WHEN rm.manager_id IS NOT NULL THEN 'manager'\n"
@@ -613,7 +613,7 @@ def login_submit(
 
     member = fetch_one(
         """
-        SELECT m.member_id, m.email, m.first_name, m.last_name, m.password_hash, m.is_banned,
+        SELECT m.member_id, m.email, m.first_name, m.last_name, m.password_hash, m.is_banned, m.is_active,
                CASE
                    WHEN a.admin_id IS NOT NULL THEN 'admin'
                    WHEN rm.manager_id IS NOT NULL THEN 'manager'
@@ -645,6 +645,10 @@ def login_submit(
 
     if member["is_banned"]:
         flash(request, "This account has been banned by an administrator.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    if not member["is_active"]:
+        flash(request, "This account has been deactivated by an administrator.", "error")
         return RedirectResponse("/login", status_code=303)
 
     _clear_rate_bucket(ip_bucket)
@@ -820,7 +824,15 @@ def home(
     prev_day = (now_tr - timedelta(days=1)).strftime("%A")
     now_t = now_tr.time()
 
-    cuisines = fetch_all("SELECT DISTINCT cuisine_type FROM restaurant_cuisine ORDER BY cuisine_type")
+    cuisines = fetch_all(
+        """
+        SELECT DISTINCT rc.cuisine_type
+        FROM restaurant_cuisine rc
+        INNER JOIN restaurant r ON rc.restaurant_id = r.restaurant_id
+        WHERE rc.is_active = TRUE AND r.is_active = TRUE
+        ORDER BY rc.cuisine_type
+        """
+    )
     query = """
         SELECT
             r.restaurant_id,
@@ -843,38 +855,41 @@ def home(
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
         LEFT JOIN restaurant_working_hours wh_today
-               ON r.restaurant_id = wh_today.restaurant_id AND wh_today.day = %s
+               ON r.restaurant_id = wh_today.restaurant_id AND wh_today.day = %s AND wh_today.is_active = TRUE
         LEFT JOIN restaurant_working_hours wh_prev
-               ON r.restaurant_id = wh_prev.restaurant_id AND wh_prev.day = %s
+               ON r.restaurant_id = wh_prev.restaurant_id AND wh_prev.day = %s AND wh_prev.is_active = TRUE
         LEFT JOIN (
             SELECT restaurant_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS review_count
             FROM restaurant_review
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) rev_stats ON r.restaurant_id = rev_stats.restaurant_id
         LEFT JOIN (
             SELECT restaurant_id, COUNT(*) AS product_count
             FROM product
-            WHERE is_available = TRUE
+            WHERE is_available = TRUE AND is_active = TRUE
             GROUP BY restaurant_id
         ) prod_stats ON r.restaurant_id = prod_stats.restaurant_id
         LEFT JOIN (
             SELECT restaurant_id, STRING_AGG(cuisine_type, ', ' ORDER BY cuisine_type) AS cuisine_list
             FROM restaurant_cuisine
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) cuis ON r.restaurant_id = cuis.restaurant_id
         LEFT JOIN (
             SELECT restaurant_id, STRING_AGG(delivery_type, ', ' ORDER BY delivery_type) AS delivery_list
             FROM restaurant_delivery_type
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) deliv ON r.restaurant_id = deliv.restaurant_id
-        WHERE 1=1
+        WHERE r.is_active = TRUE
     """
     params = [today_day, prev_day]
     if cuisine:
         query += """
             AND EXISTS (
                 SELECT 1 FROM restaurant_cuisine rc
-                WHERE rc.restaurant_id = r.restaurant_id AND rc.cuisine_type = %s
+                WHERE rc.restaurant_id = r.restaurant_id AND rc.cuisine_type = %s AND rc.is_active = TRUE
             )
         """
         params.append(cuisine)
@@ -882,7 +897,7 @@ def home(
         query += """
             AND EXISTS (
                 SELECT 1 FROM restaurant_delivery_type rd
-                WHERE rd.restaurant_id = r.restaurant_id AND rd.delivery_type = %s
+                WHERE rd.restaurant_id = r.restaurant_id AND rd.delivery_type = %s AND rd.is_active = TRUE
             )
         """
         params.append(delivery_type)
@@ -901,6 +916,7 @@ def home(
                     SELECT 1 FROM product p
                     WHERE p.restaurant_id = r.restaurant_id
                       AND p.is_available = TRUE
+                      AND p.is_active = TRUE
                       AND LOWER(p.product_name) LIKE %s
                 )
             )
@@ -924,9 +940,9 @@ def home(
     stats = fetch_one(
         """
         SELECT
-            (SELECT COUNT(*) FROM restaurant) AS restaurant_count,
-            (SELECT COUNT(*) FROM product WHERE is_available = TRUE) AS product_count,
-            (SELECT COUNT(*) FROM orders) AS order_count
+            (SELECT COUNT(*) FROM restaurant WHERE is_active = TRUE) AS restaurant_count,
+            (SELECT COUNT(*) FROM product p INNER JOIN restaurant r ON p.restaurant_id = r.restaurant_id WHERE p.is_available = TRUE AND p.is_active = TRUE AND r.is_active = TRUE) AS product_count,
+            (SELECT COUNT(*) FROM orders WHERE is_active = TRUE) AS order_count
         """
     )
     return render(
@@ -964,8 +980,8 @@ def restaurant_detail(
             COUNT(rev.restaurant_review_id)          AS review_count
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
-        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id
-        WHERE r.restaurant_id = %s
+        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id AND rev.is_active = TRUE
+        WHERE r.restaurant_id = %s AND r.is_active = TRUE
         GROUP BY r.restaurant_id, a.address_id
         """,
         (restaurant_id,),
@@ -976,18 +992,18 @@ def restaurant_detail(
     restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
     cuisines = fetch_all(
-        "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s ORDER BY cuisine_type",
+        "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s AND is_active = TRUE ORDER BY cuisine_type",
         (restaurant_id,),
     )
     delivery_types = fetch_all(
-        "SELECT delivery_type FROM restaurant_delivery_type WHERE restaurant_id = %s ORDER BY delivery_type",
+        "SELECT delivery_type FROM restaurant_delivery_type WHERE restaurant_id = %s AND is_active = TRUE ORDER BY delivery_type",
         (restaurant_id,),
     )
     working_hours = fetch_all(
         """
         SELECT day, opening_time, closing_time
         FROM restaurant_working_hours
-        WHERE restaurant_id = %s
+        WHERE restaurant_id = %s AND is_active = TRUE
         ORDER BY ARRAY_POSITION(ARRAY['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'], day)
         """,
         (restaurant_id,),
@@ -1008,7 +1024,7 @@ def restaurant_detail(
     restaurant["is_open"] = is_open
     restaurant["hours_label"] = hours_label
 
-    prod_sql = "SELECT * FROM product WHERE restaurant_id = %s"
+    prod_sql = "SELECT * FROM product WHERE restaurant_id = %s AND is_active = TRUE"
     prod_params = [restaurant_id]
     if category:
         prod_sql += " AND category = %s"
@@ -1026,7 +1042,7 @@ def restaurant_detail(
         FROM restaurant_review rev
         INNER JOIN customer c ON rev.customer_id = c.customer_id
         INNER JOIN member m   ON c.member_id     = m.member_id
-        WHERE rev.restaurant_id = %s
+        WHERE rev.restaurant_id = %s AND rev.is_active = TRUE
         ORDER BY rev.date DESC
         """,
         (restaurant_id,),
@@ -1039,7 +1055,7 @@ def restaurant_detail(
             SELECT a.*
             FROM address a
             INNER JOIN customer_address ca ON a.address_id = ca.address_id
-            WHERE ca.customer_id = %s
+            WHERE ca.customer_id = %s AND ca.is_active = TRUE
             ORDER BY a.address_id ASC
             """,
             (user["customer_id"],),
@@ -1085,7 +1101,7 @@ async def place_order(request: Request, restaurant_id: int):
         return RedirectResponse(f"/restaurants/{restaurant_id}", status_code=303)
 
     valid_dt = fetch_one(
-        "SELECT 1 FROM restaurant_delivery_type WHERE restaurant_id = %s AND delivery_type = %s",
+        "SELECT 1 FROM restaurant_delivery_type WHERE restaurant_id = %s AND delivery_type = %s AND is_active = TRUE",
         (restaurant_id, delivery_type),
     )
     if not valid_dt:
@@ -1097,12 +1113,12 @@ async def place_order(request: Request, restaurant_id: int):
         SELECT r.*, a.latitude, a.longitude
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
-        WHERE r.restaurant_id = %s
+        WHERE r.restaurant_id = %s AND r.is_active = TRUE
         """,
         (restaurant_id,),
     )
     if not restaurant:
-        flash(request, "Restaurant not found.", "error")
+        flash(request, "Restaurant not found or currently inactive.", "error")
         return RedirectResponse("/", status_code=303)
     restaurant["banner_url"] = get_restaurant_banner_url(restaurant["restaurant_id"], restaurant["name"])
 
@@ -1126,7 +1142,7 @@ async def place_order(request: Request, restaurant_id: int):
             SELECT a.address_id, a.latitude, a.longitude
             FROM address a
             INNER JOIN customer_address ca ON a.address_id = ca.address_id
-            WHERE ca.customer_id = %s AND a.address_id = %s
+            WHERE ca.customer_id = %s AND a.address_id = %s AND ca.is_active = TRUE
             """,
             (user["customer_id"], int(raw_addr_id)),
         )
@@ -1156,7 +1172,7 @@ async def place_order(request: Request, restaurant_id: int):
         """
         SELECT product_id, product_name, price, discount_available, discount_percentage
         FROM product
-        WHERE restaurant_id = %s AND is_available = TRUE AND product_id = ANY(%s)
+        WHERE restaurant_id = %s AND is_available = TRUE AND is_active = TRUE AND product_id = ANY(%s)
         """,
         (restaurant_id, pids),
     )
@@ -1268,8 +1284,8 @@ def my_orders(request: Request):
         LEFT  JOIN address a         ON o.delivery_address_id = a.address_id
         LEFT  JOIN order_items oi    ON o.order_id            = oi.order_id
         LEFT  JOIN product p         ON oi.product_id         = p.product_id
-        LEFT  JOIN restaurant_review rev ON o.order_id        = rev.order_id
-        WHERE o.customer_id = %s
+        LEFT  JOIN restaurant_review rev ON o.order_id        = rev.order_id AND rev.is_active = TRUE
+        WHERE o.customer_id = %s AND o.is_active = TRUE
         GROUP BY o.order_id, r.name, a.address_id, rev.restaurant_review_id
         ORDER BY o.order_date DESC
         """,
@@ -1280,7 +1296,7 @@ def my_orders(request: Request):
         SELECT a.*
         FROM address a
         INNER JOIN customer_address ca ON a.address_id = ca.address_id
-        WHERE ca.customer_id = %s
+        WHERE ca.customer_id = %s AND ca.is_active = TRUE
         ORDER BY a.address_id ASC
         """,
         (user["customer_id"],),
@@ -1319,7 +1335,7 @@ def update_my_order(
         FROM orders o
         INNER JOIN restaurant r ON o.restaurant_id = r.restaurant_id
         INNER JOIN address ra ON r.address_id = ra.address_id
-        WHERE o.order_id = %s AND o.customer_id = %s AND o.order_status = 'Order Confirmed'
+        WHERE o.order_id = %s AND o.customer_id = %s AND o.order_status = 'Order Confirmed' AND o.is_active = TRUE
         """,
         (order_id, user["customer_id"]),
     )
@@ -1340,7 +1356,7 @@ def update_my_order(
             SELECT a.address_id, a.latitude, a.longitude
             FROM address a
             INNER JOIN customer_address ca ON a.address_id = ca.address_id
-            WHERE ca.customer_id = %s AND a.address_id = %s
+            WHERE ca.customer_id = %s AND a.address_id = %s AND ca.is_active = TRUE
             """,
             (user["customer_id"], int(delivery_address_id.strip())),
         )
@@ -1358,7 +1374,7 @@ def update_my_order(
         SET payment_method = %s,
             delivery_address_id = %s,
             estimated_delivery_time = %s
-        WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed'
+        WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed' AND is_active = TRUE
         """,
         (payment_clean, new_addr_id, new_eta, order_id, user["customer_id"]),
     )
@@ -1379,7 +1395,7 @@ def delete_my_order(request: Request, order_id: int):
         """
         UPDATE orders
         SET order_status = 'Cancelled'
-        WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed'
+        WHERE order_id = %s AND customer_id = %s AND order_status = 'Order Confirmed' AND is_active = TRUE
         """,
         (order_id, user["customer_id"]),
     )
@@ -1395,6 +1411,7 @@ def delete_my_order(request: Request, order_id: int):
         WHERE order_id = %s
           AND customer_id = %s
           AND order_status IN ('Preparing', 'On the way')
+          AND is_active = TRUE
           AND EXTRACT(EPOCH FROM (NOW() - order_date)) >= 3600
         """,
         (order_id, user["customer_id"]),
@@ -1432,12 +1449,31 @@ def create_order_review(
         """
         SELECT order_id, restaurant_id, order_status
         FROM orders
-        WHERE order_id = %s AND customer_id = %s
+        WHERE order_id = %s AND customer_id = %s AND is_active = TRUE
         """,
         (order_id, user["customer_id"]),
     )
     if not order or order["order_status"] != "Delivered":
         flash(request, "You can only review your own Delivered orders.", "warning")
+        return RedirectResponse("/my-orders", status_code=303)
+
+    existing_rev = fetch_one(
+        "SELECT restaurant_review_id, is_active FROM restaurant_review WHERE order_id = %s",
+        (order_id,),
+    )
+    if existing_rev:
+        if existing_rev["is_active"]:
+            flash(request, "This order has already been reviewed.", "warning")
+        else:
+            execute_query(
+                """
+                UPDATE restaurant_review
+                SET rating = %s, comment = %s, date = CURRENT_TIMESTAMP, is_active = TRUE
+                WHERE restaurant_review_id = %s AND customer_id = %s
+                """,
+                (rating, comment.strip() or None, existing_rev["restaurant_review_id"], user["customer_id"]),
+            )
+            flash(request, f"Review submitted for Order #{order_id}!", "success")
         return RedirectResponse("/my-orders", status_code=303)
 
     try:
@@ -1473,7 +1509,7 @@ def update_review(
         """
         UPDATE restaurant_review
         SET rating = %s, comment = %s
-        WHERE restaurant_review_id = %s AND customer_id = %s
+        WHERE restaurant_review_id = %s AND customer_id = %s AND is_active = TRUE
         """,
         (rating, comment.strip() or None, review_id, user["customer_id"]),
     )
@@ -1490,14 +1526,14 @@ def delete_review(request: Request, review_id: int):
     if blocked:
         return blocked
 
-    deleted = execute_query(
-        "DELETE FROM restaurant_review WHERE restaurant_review_id = %s AND customer_id = %s",
+    updated = execute_query(
+        "UPDATE restaurant_review SET is_active = FALSE WHERE restaurant_review_id = %s AND customer_id = %s AND is_active = TRUE",
         (review_id, user["customer_id"]),
     )
-    if deleted:
-        flash(request, "Review deleted.", "info")
+    if updated:
+        flash(request, "Review archived (hidden from public view).", "info")
     else:
-        flash(request, "Could not delete review.", "error")
+        flash(request, "Could not remove review.", "error")
     return RedirectResponse("/my-orders", status_code=303)
 
 
@@ -1518,7 +1554,7 @@ def profile_page(request: Request):
             SELECT a.*
             FROM address a
             INNER JOIN customer_address ca ON a.address_id = ca.address_id
-            WHERE ca.customer_id = %s
+            WHERE ca.customer_id = %s AND ca.is_active = TRUE
             ORDER BY a.address_id DESC
             """,
             (user["customer_id"],),
@@ -1526,7 +1562,7 @@ def profile_page(request: Request):
         saved_payments = fetch_all(
             """
             SELECT * FROM customer_payment_info
-            WHERE customer_id = %s
+            WHERE customer_id = %s AND is_active = TRUE
             ORDER BY payment_info_id DESC
             """,
             (user["customer_id"],),
@@ -1736,7 +1772,7 @@ def customer_address_update(
         return RedirectResponse("/profile", status_code=303)
 
     owns = fetch_one(
-        "SELECT 1 FROM customer_address WHERE customer_id = %s AND address_id = %s",
+        "SELECT 1 FROM customer_address WHERE customer_id = %s AND address_id = %s AND is_active = TRUE",
         (user["customer_id"], address_id),
     )
     if not owns:
@@ -1782,8 +1818,12 @@ def customer_address_update(
                 )
                 new_aid = cur.fetchone()["address_id"]
                 cur.execute(
-                    "UPDATE customer_address SET address_id = %s WHERE customer_id = %s AND address_id = %s",
-                    (new_aid, user["customer_id"], address_id),
+                    "UPDATE customer_address SET is_active = FALSE WHERE customer_id = %s AND address_id = %s",
+                    (user["customer_id"], address_id),
+                )
+                cur.execute(
+                    "INSERT INTO customer_address (customer_id, address_id, is_active) VALUES (%s, %s, TRUE)",
+                    (user["customer_id"], new_aid),
                 )
     else:
         execute_query(
@@ -1816,11 +1856,11 @@ def customer_address_delete(request: Request, address_id: int):
     if blocked:
         return blocked
 
-    deleted = execute_query(
-        "DELETE FROM customer_address WHERE customer_id = %s AND address_id = %s",
+    updated = execute_query(
+        "UPDATE customer_address SET is_active = FALSE WHERE customer_id = %s AND address_id = %s AND is_active = TRUE",
         (user["customer_id"], address_id),
     )
-    if deleted:
+    if updated:
         flash(request, "Saved address removed from your account.", "info")
     else:
         flash(request, "Address not found on your account.", "warning")
@@ -1852,11 +1892,11 @@ def customer_payment_delete(request: Request, payment_info_id: int):
     if blocked:
         return blocked
 
-    deleted = execute_query(
-        "DELETE FROM customer_payment_info WHERE payment_info_id = %s AND customer_id = %s",
+    updated = execute_query(
+        "UPDATE customer_payment_info SET is_active = FALSE WHERE payment_info_id = %s AND customer_id = %s AND is_active = TRUE",
         (payment_info_id, user["customer_id"]),
     )
-    if deleted:
+    if updated:
         flash(request, "Saved payment method removed.", "info")
     else:
         flash(request, "Payment method not found.", "warning")
@@ -1880,7 +1920,7 @@ def manager_dashboard(request: Request):
                COUNT(rev.restaurant_review_id)           AS review_count
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
-        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id
+        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id AND rev.is_active = TRUE
         WHERE r.restaurant_id = %s
         GROUP BY r.restaurant_id, a.address_id
         """,
@@ -1893,23 +1933,23 @@ def manager_dashboard(request: Request):
         SELECT
             COALESCE(SUM(total_price) FILTER (WHERE order_status <> 'Cancelled'), 0) AS revenue,
             COUNT(*) AS order_count,
-            (SELECT COUNT(*) FROM product WHERE restaurant_id = %s) AS product_count
+            (SELECT COUNT(*) FROM product WHERE restaurant_id = %s AND is_active = TRUE) AS product_count
         FROM orders
-        WHERE restaurant_id = %s
+        WHERE restaurant_id = %s AND is_active = TRUE
         """,
         (rid, rid),
     )
     cuisines = [
         r["cuisine_type"]
         for r in fetch_all(
-            "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s ORDER BY cuisine_type",
+            "SELECT cuisine_type FROM restaurant_cuisine WHERE restaurant_id = %s AND is_active = TRUE ORDER BY cuisine_type",
             (rid,),
         )
     ]
     delivery_types = [
         r["delivery_type"]
         for r in fetch_all(
-            "SELECT delivery_type FROM restaurant_delivery_type WHERE restaurant_id = %s",
+            "SELECT delivery_type FROM restaurant_delivery_type WHERE restaurant_id = %s AND is_active = TRUE",
             (rid,),
         )
     ]
@@ -1917,7 +1957,7 @@ def manager_dashboard(request: Request):
         """
         SELECT day, opening_time, closing_time
         FROM restaurant_working_hours
-        WHERE restaurant_id = %s
+        WHERE restaurant_id = %s AND is_active = TRUE
         ORDER BY ARRAY_POSITION(ARRAY['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'], day)
         """,
         (rid,),
@@ -1928,7 +1968,7 @@ def manager_dashboard(request: Request):
         FROM restaurant_review rev
         INNER JOIN customer c ON rev.customer_id = c.customer_id
         INNER JOIN member m   ON c.member_id     = m.member_id
-        WHERE rev.restaurant_id = %s
+        WHERE rev.restaurant_id = %s AND rev.is_active = TRUE
         ORDER BY rev.date DESC
         """,
         (rid,),
@@ -1976,16 +2016,16 @@ async def manager_working_hours_update(request: Request):
         with conn.cursor() as cur:
             for day in closed_days:
                 cur.execute(
-                    "DELETE FROM restaurant_working_hours WHERE restaurant_id = %s AND day = %s",
+                    "UPDATE restaurant_working_hours SET is_active = FALSE WHERE restaurant_id = %s AND day = %s",
                     (rid, day),
                 )
             for day, open_t, close_t in parsed_hours:
                 cur.execute(
                     """
-                    INSERT INTO restaurant_working_hours (restaurant_id, day, opening_time, closing_time)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO restaurant_working_hours (restaurant_id, day, opening_time, closing_time, is_active)
+                    VALUES (%s, %s, %s, %s, TRUE)
                     ON CONFLICT (restaurant_id, day)
-                    DO UPDATE SET opening_time = EXCLUDED.opening_time, closing_time = EXCLUDED.closing_time
+                    DO UPDATE SET opening_time = EXCLUDED.opening_time, closing_time = EXCLUDED.closing_time, is_active = TRUE
                     """,
                     (rid, day, open_t, close_t),
                 )
@@ -2040,16 +2080,24 @@ async def manager_restaurant_update(request: Request):
                 (name, phone_number, email, min_order_amount, rid),
             )
             if cuisines:
-                cur.execute("DELETE FROM restaurant_cuisine WHERE restaurant_id = %s", (rid,))
+                cur.execute("UPDATE restaurant_cuisine SET is_active = FALSE WHERE restaurant_id = %s", (rid,))
                 for c in dict.fromkeys(cuisines):
                     cur.execute(
-                        "INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type) VALUES (%s, %s)",
+                        """
+                        INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type, is_active)
+                        VALUES (%s, %s, TRUE)
+                        ON CONFLICT (restaurant_id, cuisine_type) DO UPDATE SET is_active = TRUE
+                        """,
                         (rid, c),
                     )
-            cur.execute("DELETE FROM restaurant_delivery_type WHERE restaurant_id = %s", (rid,))
+            cur.execute("UPDATE restaurant_delivery_type SET is_active = FALSE WHERE restaurant_id = %s", (rid,))
             for dt in dict.fromkeys(selected_dt):
                 cur.execute(
-                    "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
+                    """
+                    INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type, is_active)
+                    VALUES (%s, %s, TRUE)
+                    ON CONFLICT (restaurant_id, delivery_type) DO UPDATE SET is_active = TRUE
+                    """,
                     (rid, dt),
                 )
 
@@ -2074,7 +2122,7 @@ def manager_products(request: Request):
 
     rid = user["managed_restaurant_id"]
     products = fetch_all(
-        "SELECT * FROM product WHERE restaurant_id = %s ORDER BY product_id DESC",
+        "SELECT * FROM product WHERE restaurant_id = %s ORDER BY is_active DESC, product_id DESC",
         (rid,),
     )
     for p in products:
@@ -2212,35 +2260,31 @@ def manager_product_delete(request: Request, product_id: int):
     if blocked:
         return blocked
 
-    in_orders = fetch_one(
-        """
-        SELECT 1
-        FROM order_items oi
-        INNER JOIN product p ON oi.product_id = p.product_id
-        WHERE oi.product_id = %s AND p.restaurant_id = %s
-        LIMIT 1
-        """,
+    updated = execute_query(
+        "UPDATE product SET is_active = FALSE, is_available = FALSE WHERE product_id = %s AND restaurant_id = %s AND is_active = TRUE",
         (product_id, user["managed_restaurant_id"]),
     )
-    if in_orders:
-        flash(
-            request,
-            f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.",
-            "warning",
-        )
-        return RedirectResponse("/manager/products", status_code=303)
+    if updated:
+        flash(request, f"Product #{product_id} archived as passive (hidden from customers, preserved in database).", "info")
+    else:
+        flash(request, f"Product #{product_id} not found or already passive.", "warning")
+    return RedirectResponse("/manager/products", status_code=303)
 
-    try:
-        deleted = execute_query(
-            "DELETE FROM product WHERE product_id = %s AND restaurant_id = %s",
-            (product_id, user["managed_restaurant_id"]),
-        )
-        if deleted:
-            flash(request, f"Product #{product_id} deleted.", "info")
-        else:
-            flash(request, f"Product #{product_id} not found.", "warning")
-    except pg_errors.ForeignKeyViolation:
-        flash(request, f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.", "warning")
+
+@app.post("/manager/products/{product_id}/restore")
+def manager_product_restore(request: Request, product_id: int):
+    user, blocked = require_manager(request)
+    if blocked:
+        return blocked
+
+    updated = execute_query(
+        "UPDATE product SET is_active = TRUE, is_available = TRUE WHERE product_id = %s AND restaurant_id = %s AND is_active = FALSE",
+        (product_id, user["managed_restaurant_id"]),
+    )
+    if updated:
+        flash(request, f"Product #{product_id} restored to active menu.", "success")
+    else:
+        flash(request, f"Product #{product_id} not found or already active.", "warning")
     return RedirectResponse("/manager/products", status_code=303)
 
 
@@ -2269,6 +2313,7 @@ def manager_orders(request: Request):
         LEFT  JOIN product p      ON oi.product_id         = p.product_id
         WHERE o.restaurant_id = %s
           AND o.order_status IN ('Order Confirmed', 'Preparing', 'On the way')
+          AND o.is_active = TRUE
         GROUP BY o.order_id, m.first_name, m.last_name, m.phone_number, a.address_id
         ORDER BY o.order_date DESC
         """,
@@ -2306,6 +2351,7 @@ def manager_past_orders(request: Request):
         LEFT  JOIN product p      ON oi.product_id         = p.product_id
         WHERE o.restaurant_id = %s
           AND o.order_status IN ('Delivered', 'Cancelled')
+          AND o.is_active = TRUE
         GROUP BY o.order_id, m.first_name, m.last_name, m.phone_number, a.address_id
         ORDER BY o.order_date DESC
         """,
@@ -2334,7 +2380,7 @@ def manager_order_update(request: Request, order_id: int, order_status: str = Fo
         "On the way": {"Delivered", "Cancelled"},
     }
     current = fetch_one(
-        "SELECT order_status FROM orders WHERE order_id = %s AND restaurant_id = %s",
+        "SELECT order_status FROM orders WHERE order_id = %s AND restaurant_id = %s AND is_active = TRUE",
         (order_id, user["managed_restaurant_id"]),
     )
     if not current or current["order_status"] not in allowed_next:
@@ -2355,6 +2401,7 @@ def manager_order_update(request: Request, order_id: int, order_status: str = Fo
         WHERE order_id = %s
           AND restaurant_id = %s
           AND order_status = %s
+          AND is_active = TRUE
         """,
         (order_status, order_id, user["managed_restaurant_id"], cur_status),
     )
@@ -2379,10 +2426,10 @@ def admin_dashboard(request: Request):
     kpis = fetch_one(
         """
         SELECT
-            (SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE order_status <> 'Cancelled') AS total_revenue,
-            (SELECT COUNT(*) FROM orders) AS total_orders,
-            (SELECT COUNT(*) FROM restaurant) AS total_restaurants,
-            (SELECT COUNT(*) FROM member) AS total_members
+            (SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE order_status <> 'Cancelled' AND is_active = TRUE) AS total_revenue,
+            (SELECT COUNT(*) FROM orders WHERE is_active = TRUE) AS total_orders,
+            (SELECT COUNT(*) FROM restaurant WHERE is_active = TRUE) AS total_restaurants,
+            (SELECT COUNT(*) FROM member WHERE is_active = TRUE) AS total_members
         """
     )
 
@@ -2409,6 +2456,7 @@ def admin_dashboard(request: Request):
         INNER JOIN order_items oi ON o.order_id            = oi.order_id
         INNER JOIN product p      ON oi.product_id         = p.product_id
         LEFT  JOIN address a      ON o.delivery_address_id = a.address_id
+        WHERE o.is_active = TRUE
         GROUP BY o.order_id, m.first_name, m.last_name, r.name, a.district, a.neighborhood,
                  o.delivery_type, o.payment_method, o.order_status, o.total_price
         ORDER BY o.order_date DESC
@@ -2428,17 +2476,20 @@ def admin_dashboard(request: Request):
             COALESCE(rev_stats.derived_rating, 0.00)     AS derived_rating
         FROM restaurant r
         LEFT JOIN orders o
-               ON r.restaurant_id = o.restaurant_id AND o.order_status <> 'Cancelled'
+               ON r.restaurant_id = o.restaurant_id AND o.order_status <> 'Cancelled' AND o.is_active = TRUE
         LEFT JOIN (
             SELECT restaurant_id, ROUND(AVG(rating), 2) AS derived_rating
             FROM restaurant_review
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) rev_stats ON r.restaurant_id = rev_stats.restaurant_id
         LEFT JOIN (
             SELECT restaurant_id, STRING_AGG(cuisine_type, ', ' ORDER BY cuisine_type) AS cuisine_list
             FROM restaurant_cuisine
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) cuisines ON r.restaurant_id = cuisines.restaurant_id
+        WHERE r.is_active = TRUE
         GROUP BY r.restaurant_id, r.name, cuisines.cuisine_list, rev_stats.derived_rating
         ORDER BY total_revenue DESC, derived_rating DESC
         """
@@ -2458,21 +2509,21 @@ def admin_dashboard(request: Request):
                 FROM (
                     SELECT SUM(total_price) AS customer_total
                     FROM orders
-                    WHERE order_status <> 'Cancelled'
+                    WHERE order_status <> 'Cancelled' AND is_active = TRUE
                     GROUP BY customer_id
                 ) AS sub_avg
             ), 2)                               AS platform_avg_spending
         FROM customer c
         INNER JOIN member m ON c.member_id   = m.member_id
         INNER JOIN orders o ON c.customer_id = o.customer_id
-        WHERE o.order_status <> 'Cancelled'
+        WHERE o.order_status <> 'Cancelled' AND o.is_active = TRUE
         GROUP BY c.customer_id, m.email, m.first_name, m.last_name
         HAVING SUM(o.total_price) > (
             SELECT AVG(customer_total)
             FROM (
                 SELECT SUM(total_price) AS customer_total
                 FROM orders
-                WHERE order_status <> 'Cancelled'
+                WHERE order_status <> 'Cancelled' AND is_active = TRUE
                 GROUP BY customer_id
             ) AS avg_calc
         )
@@ -2527,19 +2578,21 @@ def admin_restaurants(request: Request):
             COALESCE(ROUND(AVG(rev.rating), 1), 0.0) AS derived_rating
         FROM restaurant r
         INNER JOIN address a ON r.address_id = a.address_id
-        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id
+        LEFT JOIN restaurant_review rev ON r.restaurant_id = rev.restaurant_id AND rev.is_active = TRUE
         LEFT JOIN (
             SELECT restaurant_id, STRING_AGG(cuisine_type, ', ' ORDER BY cuisine_type) AS cuisine_list
             FROM restaurant_cuisine
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) cuis ON r.restaurant_id = cuis.restaurant_id
         LEFT JOIN (
             SELECT restaurant_id, STRING_AGG(delivery_type, ', ' ORDER BY delivery_type) AS delivery_list
             FROM restaurant_delivery_type
+            WHERE is_active = TRUE
             GROUP BY restaurant_id
         ) deliv ON r.restaurant_id = deliv.restaurant_id
         GROUP BY r.restaurant_id, a.address_id, cuis.cuisine_list, deliv.delivery_list
-        ORDER BY r.restaurant_id DESC
+        ORDER BY r.is_active DESC, r.restaurant_id DESC
         """
     )
     for r in restaurants:
@@ -2685,18 +2738,26 @@ async def admin_restaurant_update(request: Request, restaurant_id: int):
             updated = cur.rowcount
             if updated:
                 if cuisines:
-                    cur.execute("DELETE FROM restaurant_cuisine WHERE restaurant_id = %s", (restaurant_id,))
+                    cur.execute("UPDATE restaurant_cuisine SET is_active = FALSE WHERE restaurant_id = %s", (restaurant_id,))
                     for c in dict.fromkeys(cuisines):
                         cur.execute(
-                            "INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type) VALUES (%s, %s)",
+                            """
+                            INSERT INTO restaurant_cuisine (restaurant_id, cuisine_type, is_active)
+                            VALUES (%s, %s, TRUE)
+                            ON CONFLICT (restaurant_id, cuisine_type) DO UPDATE SET is_active = TRUE
+                            """,
                             (restaurant_id, c),
                         )
                 if "has_delivery_types_field" in form or "delivery_types" in form:
                     dt_final = selected_dt or ["Platform_carrier"]
-                    cur.execute("DELETE FROM restaurant_delivery_type WHERE restaurant_id = %s", (restaurant_id,))
+                    cur.execute("UPDATE restaurant_delivery_type SET is_active = FALSE WHERE restaurant_id = %s", (restaurant_id,))
                     for dt in dict.fromkeys(dt_final):
                         cur.execute(
-                            "INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type) VALUES (%s, %s)",
+                            """
+                            INSERT INTO restaurant_delivery_type (restaurant_id, delivery_type, is_active)
+                            VALUES (%s, %s, TRUE)
+                            ON CONFLICT (restaurant_id, delivery_type) DO UPDATE SET is_active = TRUE
+                            """,
                             (restaurant_id, dt),
                         )
     if updated:
@@ -2719,33 +2780,31 @@ def admin_restaurant_delete(request: Request, restaurant_id: int):
     if blocked:
         return blocked
 
-    try:
-        with get_db() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT address_id FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
-                row = cur.fetchone()
-                if not row:
-                    flash(request, f"Restaurant #{restaurant_id} not found.", "warning")
-                    return RedirectResponse("/admin/restaurants", status_code=303)
-                addr_id = row["address_id"]
-                cur.execute("DELETE FROM restaurant WHERE restaurant_id = %s", (restaurant_id,))
-                cur.execute(
-                    """
-                    DELETE FROM address a
-                    WHERE a.address_id = %s
-                      AND NOT EXISTS (SELECT 1 FROM customer_address ca WHERE ca.address_id = a.address_id)
-                      AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.delivery_address_id = a.address_id)
-                    """,
-                    (addr_id,),
-                )
-        cleanup_restaurant_banner(restaurant_id)
-        flash(request, f"Restaurant #{restaurant_id} deleted.", "info")
-    except pg_errors.ForeignKeyViolation:
-        flash(
-            request,
-            f"Cannot delete Restaurant #{restaurant_id} because it has existing orders, reviews, or an assigned manager. Mark its working hours Closed instead to preserve history.",
-            "warning",
-        )
+    updated = execute_query(
+        "UPDATE restaurant SET is_active = FALSE WHERE restaurant_id = %s AND is_active = TRUE",
+        (restaurant_id,),
+    )
+    if updated:
+        flash(request, f"Restaurant #{restaurant_id} archived as passive (hidden from storefront, all data preserved).", "info")
+    else:
+        flash(request, f"Restaurant #{restaurant_id} not found or already passive.", "warning")
+    return RedirectResponse("/admin/restaurants", status_code=303)
+
+
+@app.post("/admin/restaurants/{restaurant_id}/restore")
+def admin_restaurant_restore(request: Request, restaurant_id: int):
+    user, blocked = require_admin(request)
+    if blocked:
+        return blocked
+
+    updated = execute_query(
+        "UPDATE restaurant SET is_active = TRUE WHERE restaurant_id = %s AND is_active = FALSE",
+        (restaurant_id,),
+    )
+    if updated:
+        flash(request, f"Restaurant #{restaurant_id} restored to active storefront.", "success")
+    else:
+        flash(request, f"Restaurant #{restaurant_id} not found or already active.", "warning")
     return RedirectResponse("/admin/restaurants", status_code=303)
 
 
@@ -2760,12 +2819,13 @@ def admin_products(request: Request):
         SELECT p.*, r.name AS restaurant_name
         FROM product p
         INNER JOIN restaurant r ON p.restaurant_id = r.restaurant_id
-        ORDER BY p.product_id DESC
+        ORDER BY p.is_active DESC, p.product_id DESC
         """
     )
     for p in products:
         p["final_price"] = effective_price(p["price"], p["discount_available"], p["discount_percentage"])
-    restaurants = fetch_all("SELECT restaurant_id, name FROM restaurant ORDER BY name")
+    restaurants = fetch_all("SELECT restaurant_id, name, is_active FROM restaurant ORDER BY is_active DESC, name")
+    active_restaurants = [r for r in restaurants if r["is_active"]]
     return render(
         request,
         "admin/products.html",
@@ -2773,6 +2833,7 @@ def admin_products(request: Request):
             "active_nav": "products",
             "products": products,
             "restaurants": restaurants,
+            "active_restaurants": active_restaurants,
             "categories": PRODUCT_CATEGORIES,
         },
     )
@@ -2900,27 +2961,31 @@ def admin_product_delete(request: Request, product_id: int):
     if blocked:
         return blocked
 
-    in_orders = fetch_one("SELECT 1 FROM order_items WHERE product_id = %s LIMIT 1", (product_id,))
-    if in_orders:
-        flash(
-            request,
-            f"Cannot delete Product #{product_id} because it appears in existing order items. Mark it as Sold Out instead.",
-            "warning",
-        )
-        return RedirectResponse("/admin/products", status_code=303)
-
-    try:
-        deleted = execute_query(
-            "DELETE FROM product WHERE product_id = %s",
-            (product_id,),
-        )
-        if deleted:
-            flash(request, f"Product #{product_id} deleted.", "info")
-        else:
-            flash(request, f"Product #{product_id} not found.", "warning")
-    except pg_errors.ForeignKeyViolation:
-        flash(request, f"Cannot delete Product #{product_id} because it appears in order history. Mark it as Sold Out instead.", "warning")
+    updated = execute_query(
+        "UPDATE product SET is_active = FALSE, is_available = FALSE WHERE product_id = %s AND is_active = TRUE",
+        (product_id,),
+    )
+    if updated:
+        flash(request, f"Product #{product_id} archived as passive (hidden from customers, all order history preserved).", "info")
+    else:
+        flash(request, f"Product #{product_id} not found or already passive.", "warning")
     return RedirectResponse("/admin/products", status_code=303)
+
+
+@app.post("/admin/products/{product_id}/restore")
+def admin_product_restore(request: Request, product_id: int):
+    user, blocked = require_admin(request)
+    if blocked:
+        return blocked
+
+    updated = execute_query(
+        "UPDATE product SET is_active = TRUE, is_available = TRUE WHERE product_id = %s AND is_active = FALSE",
+        (product_id,),
+    )
+    if updated:
+        flash(request, f"Product #{product_id} restored to active catalog.", "success")
+    else:
+        flash(request, f"Product #{product_id} not found or already active.", "warning")
     return RedirectResponse("/admin/products", status_code=303)
 
 
@@ -2950,7 +3015,7 @@ def admin_orders(request: Request):
         LEFT  JOIN order_items oi ON o.order_id            = oi.order_id
         LEFT  JOIN product p      ON oi.product_id         = p.product_id
         GROUP BY o.order_id, m.first_name, m.last_name, m.email, r.name, a.address_id
-        ORDER BY o.order_date DESC
+        ORDER BY o.is_active DESC, o.order_date DESC
         """
     )
     return render(
@@ -2981,11 +3046,24 @@ def admin_order_delete(request: Request, order_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    deleted = execute_query("DELETE FROM orders WHERE order_id = %s", (order_id,))
-    if deleted:
-        flash(request, f"Order #{order_id} deleted.", "info")
+    updated = execute_query("UPDATE orders SET is_active = FALSE WHERE order_id = %s AND is_active = TRUE", (order_id,))
+    if updated:
+        flash(request, f"Order #{order_id} archived as passive (hidden from customer & manager views, preserved in database).", "info")
     else:
-        flash(request, f"Order #{order_id} not found.", "warning")
+        flash(request, f"Order #{order_id} not found or already passive.", "warning")
+    return RedirectResponse("/admin/orders", status_code=303)
+
+
+@app.post("/admin/orders/{order_id}/restore")
+def admin_order_restore(request: Request, order_id: int):
+    user, blocked = require_admin(request)
+    if blocked:
+        return blocked
+    updated = execute_query("UPDATE orders SET is_active = TRUE WHERE order_id = %s AND is_active = FALSE", (order_id,))
+    if updated:
+        flash(request, f"Order #{order_id} restored to active orders.", "success")
+    else:
+        flash(request, f"Order #{order_id} not found or already active.", "warning")
     return RedirectResponse("/admin/orders", status_code=303)
 
 
@@ -3003,7 +3081,7 @@ def admin_reviews(request: Request):
         INNER JOIN restaurant r ON rev.restaurant_id = r.restaurant_id
         INNER JOIN customer c   ON rev.customer_id   = c.customer_id
         INNER JOIN member m     ON c.member_id       = m.member_id
-        ORDER BY rev.date DESC
+        ORDER BY rev.is_active DESC, rev.date DESC
         """
     )
     return render(request, "admin/reviews.html", {"active_nav": "reviews", "reviews": reviews})
@@ -3014,11 +3092,24 @@ def admin_review_delete(request: Request, review_id: int):
     user, blocked = require_admin(request)
     if blocked:
         return blocked
-    deleted = execute_query("DELETE FROM restaurant_review WHERE restaurant_review_id = %s", (review_id,))
-    if deleted:
-        flash(request, f"Review #{review_id} removed.", "info")
+    updated = execute_query("UPDATE restaurant_review SET is_active = FALSE WHERE restaurant_review_id = %s AND is_active = TRUE", (review_id,))
+    if updated:
+        flash(request, f"Review #{review_id} archived as passive (hidden from public view, preserved in database).", "info")
     else:
-        flash(request, f"Review #{review_id} not found.", "warning")
+        flash(request, f"Review #{review_id} not found or already passive.", "warning")
+    return RedirectResponse("/admin/reviews", status_code=303)
+
+
+@app.post("/admin/reviews/{review_id}/restore")
+def admin_review_restore(request: Request, review_id: int):
+    user, blocked = require_admin(request)
+    if blocked:
+        return blocked
+    updated = execute_query("UPDATE restaurant_review SET is_active = TRUE WHERE restaurant_review_id = %s AND is_active = FALSE", (review_id,))
+    if updated:
+        flash(request, f"Review #{review_id} restored to public visibility.", "success")
+    else:
+        flash(request, f"Review #{review_id} not found or already active.", "warning")
     return RedirectResponse("/admin/reviews", status_code=303)
 
 
@@ -3031,7 +3122,7 @@ def admin_members(request: Request):
     members = fetch_all(
         """
         SELECT
-            m.member_id, m.email, m.first_name, m.middle_name, m.last_name, m.phone_number, m.is_banned,
+            m.member_id, m.email, m.first_name, m.middle_name, m.last_name, m.phone_number, m.is_banned, m.is_active,
             CASE
                 WHEN a.admin_id IS NOT NULL THEN 'admin'
                 WHEN rm.manager_id IS NOT NULL THEN 'manager'
@@ -3045,10 +3136,10 @@ def admin_members(request: Request):
         LEFT JOIN restaurant_manager rm ON m.member_id = rm.member_id
         LEFT JOIN restaurant r          ON rm.restaurant_id = r.restaurant_id
         LEFT JOIN customer c            ON m.member_id = c.member_id
-        ORDER BY m.member_id ASC
+        ORDER BY m.is_active DESC, m.member_id ASC
         """
     )
-    restaurants = fetch_all("SELECT restaurant_id, name FROM restaurant ORDER BY name")
+    restaurants = fetch_all("SELECT restaurant_id, name FROM restaurant WHERE is_active = TRUE ORDER BY name")
     return render(
         request,
         "admin/members.html",
@@ -3140,18 +3231,24 @@ def admin_member_delete(request: Request, member_id: int):
     if blocked:
         return blocked
     if member_id == user["member_id"]:
-        flash(request, "You cannot delete your own active admin account.", "warning")
+        flash(request, "You cannot deactivate your own active admin account.", "warning")
         return RedirectResponse("/admin/members", status_code=303)
-    try:
-        deleted = execute_query("DELETE FROM member WHERE member_id = %s", (member_id,))
-        if deleted:
-            flash(request, f"Member #{member_id} deleted.", "info")
-        else:
-            flash(request, f"Member #{member_id} not found.", "warning")
-    except pg_errors.ForeignKeyViolation:
-        flash(
-            request,
-            f"Cannot delete Member #{member_id} because they have historical orders or reviews. Use Ban instead to preserve order analytics.",
-            "warning",
-        )
+    updated = execute_query("UPDATE member SET is_active = FALSE WHERE member_id = %s AND is_active = TRUE", (member_id,))
+    if updated:
+        flash(request, f"Member #{member_id} archived as passive (sign-in blocked, all records preserved).", "info")
+    else:
+        flash(request, f"Member #{member_id} not found or already passive.", "warning")
+    return RedirectResponse("/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{member_id}/restore")
+def admin_member_restore(request: Request, member_id: int):
+    user, blocked = require_admin(request)
+    if blocked:
+        return blocked
+    updated = execute_query("UPDATE member SET is_active = TRUE WHERE member_id = %s AND is_active = FALSE", (member_id,))
+    if updated:
+        flash(request, f"Member #{member_id} restored to active status.", "success")
+    else:
+        flash(request, f"Member #{member_id} not found or already active.", "warning")
     return RedirectResponse("/admin/members", status_code=303)

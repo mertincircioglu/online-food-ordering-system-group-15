@@ -58,18 +58,25 @@
             <th>Restaurant &amp; Location</th>
             <th>Cuisines &amp; Delivery</th>
             <th>Min. Order / Rating</th>
-            <th>Actions (UPDATE / DELETE)</th>
+            <th>Actions (UPDATE / ARCHIVE)</th>
           </tr>
         </thead>
         <tbody>
           {% for r in restaurants %}
-            <tr>
+            <tr class="{% if not r.is_active %}row-passive{% endif %}">
               <td>#{{ r.restaurant_id }}</td>
               <td>
                 <div style="display:flex;align-items:center;gap:0.75rem;">
                   <div id="adminThumb_{{ r.restaurant_id }}" class="banner-thumb banner-{{ (r.restaurant_id - 1) % 8 }}"{% if r.banner_url %} style="background-image:url('{{ r.banner_url }}');"{% endif %} title="{% if r.banner_url %}Custom/seeded cover photo{% else %}Auto color banner{% endif %}"></div>
                   <div>
-                    <strong>{{ r.name }}</strong>
+                    <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+                      <strong>{{ r.name }}</strong>
+                      {% if r.is_active %}
+                        <span class="badge badge-active">Active</span>
+                      {% else %}
+                        <span class="badge badge-inactive">Passive</span>
+                      {% endif %}
+                    </div>
                     <div style="font-size:0.8rem;color:var(--muted);">{{ r.street }}, {{ r.neighborhood }}, {{ r.district }}/{{ r.province }}</div>
                     <div style="font-size:0.78rem;color:var(--muted);">{{ r.phone_number }} · {{ r.email }}</div>
                   </div>
@@ -84,9 +91,15 @@
                 <div style="font-size:0.82rem;color:var(--brand);font-weight:700;">★ {{ "%.1f"|format(r.derived_rating) }}</div>
               </td>
               <td>
-                <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/delete" data-confirm="Delete restaurant {{ r.name }}?" style="margin:0 0 0.45rem;">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
+                {% if r.is_active %}
+                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/delete" data-confirm="Archive {{ r.name }} as passive? It will be hidden from customers while preserving all data." style="margin:0 0 0.45rem;">
+                    <button type="submit" class="btn btn-danger btn-sm">Deactivate</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/restore" style="margin:0 0 0.45rem;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                  </form>
+                {% endif %}
                 <details>
                   <summary>Edit</summary>
                   <form method="post" action="/admin/restaurants/{{ r.restaurant_id }}/update" enctype="multipart/form-data" style="margin-top:0.6rem;min-width:250px;">

@@ -19,7 +19,8 @@ CREATE TABLE member (
     password_hash TEXT         NOT NULL,
     phone_number  VARCHAR(15)  NOT NULL
                   CHECK (phone_number ~ '^[0-9]{10,15}$'),
-    is_banned     BOOLEAN      NOT NULL DEFAULT FALSE
+    is_banned     BOOLEAN      NOT NULL DEFAULT FALSE,
+    is_active     BOOLEAN      NOT NULL DEFAULT TRUE
 );
 
 -- ----------------------------------------------------------------------------
@@ -64,6 +65,7 @@ CREATE TABLE address (
 CREATE TABLE customer_address (
     customer_id INT NOT NULL REFERENCES customer(customer_id) ON DELETE CASCADE,
     address_id  INT NOT NULL REFERENCES address(address_id)   ON DELETE CASCADE,
+    is_active   BOOLEAN NOT NULL DEFAULT TRUE,
     PRIMARY KEY (customer_id, address_id)
 );
 
@@ -73,7 +75,8 @@ CREATE TABLE customer_address (
 CREATE TABLE customer_payment_info (
     payment_info_id    SERIAL PRIMARY KEY,
     customer_id        INT          NOT NULL REFERENCES customer(customer_id) ON DELETE CASCADE,
-    saved_payment_info VARCHAR(120) NOT NULL
+    saved_payment_info VARCHAR(120) NOT NULL,
+    is_active          BOOLEAN      NOT NULL DEFAULT TRUE
 );
 
 -- ----------------------------------------------------------------------------
@@ -87,7 +90,8 @@ CREATE TABLE restaurant (
                      CHECK (phone_number ~ '^[0-9]{10,15}$'),
     email            VARCHAR(120)   NOT NULL
                      CHECK (email ~* '^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$'),
-    min_order_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (min_order_amount >= 0)
+    min_order_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (min_order_amount >= 0),
+    is_active        BOOLEAN        NOT NULL DEFAULT TRUE
 );
 
 -- ----------------------------------------------------------------------------
@@ -108,6 +112,7 @@ CREATE TABLE restaurant_working_hours (
                   CHECK (day IN ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')),
     opening_time  TIME        NOT NULL,
     closing_time  TIME        NOT NULL,
+    is_active     BOOLEAN     NOT NULL DEFAULT TRUE,
     PRIMARY KEY (restaurant_id, day)
 );
 
@@ -118,6 +123,7 @@ CREATE TABLE restaurant_delivery_type (
     restaurant_id INT         NOT NULL REFERENCES restaurant(restaurant_id) ON DELETE CASCADE,
     delivery_type VARCHAR(30) NOT NULL
                   CHECK (delivery_type IN ('Platform_carrier', 'Restaurant_carrier', 'Pick_up')),
+    is_active     BOOLEAN     NOT NULL DEFAULT TRUE,
     PRIMARY KEY (restaurant_id, delivery_type)
 );
 
@@ -127,6 +133,7 @@ CREATE TABLE restaurant_delivery_type (
 CREATE TABLE restaurant_cuisine (
     restaurant_id INT         NOT NULL REFERENCES restaurant(restaurant_id) ON DELETE CASCADE,
     cuisine_type  VARCHAR(50) NOT NULL,
+    is_active     BOOLEAN     NOT NULL DEFAULT TRUE,
     PRIMARY KEY (restaurant_id, cuisine_type)
 );
 
@@ -142,6 +149,7 @@ CREATE TABLE product (
                         CHECK (category IN ('Main Course', 'Drinks', 'Sweets', 'Other')),
     price               NUMERIC(10, 2) NOT NULL CHECK (price > 0),
     is_available        BOOLEAN        NOT NULL DEFAULT TRUE,
+    is_active           BOOLEAN        NOT NULL DEFAULT TRUE,
     discount_available  BOOLEAN        NOT NULL DEFAULT FALSE,
     discount_percentage NUMERIC(5, 2)
                         CHECK (
@@ -166,7 +174,8 @@ CREATE TABLE orders (
     order_status            VARCHAR(30)    NOT NULL DEFAULT 'Order Confirmed'
                             CHECK (order_status IN ('Order Confirmed', 'Preparing', 'On the way', 'Delivered', 'Cancelled')),
     estimated_delivery_time INT            NOT NULL CHECK (estimated_delivery_time > 0),
-    total_price             NUMERIC(10, 2) NOT NULL CHECK (total_price >= 0)
+    total_price             NUMERIC(10, 2) NOT NULL CHECK (total_price >= 0),
+    is_active               BOOLEAN        NOT NULL DEFAULT TRUE
 );
 
 -- ----------------------------------------------------------------------------
@@ -190,7 +199,8 @@ CREATE TABLE restaurant_review (
     order_id             INT       NOT NULL UNIQUE REFERENCES orders(order_id)          ON DELETE CASCADE,
     rating               INT       NOT NULL CHECK (rating BETWEEN 1 AND 5),
     comment              TEXT,
-    date                 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    date                 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    is_active            BOOLEAN   NOT NULL DEFAULT TRUE
 );
 
 -- Helpful Indexes

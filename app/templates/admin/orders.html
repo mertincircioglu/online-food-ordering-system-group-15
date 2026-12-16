@@ -17,14 +17,17 @@
             <th>Restaurant &amp; Products</th>
             <th>Total</th>
             <th>Update Order Status</th>
-            <th>Delete</th>
+            <th>Archive</th>
           </tr>
         </thead>
         <tbody>
           {% for o in orders %}
-            <tr>
+            <tr class="{% if not o.is_active %}row-passive{% endif %}">
               <td>
                 <strong>#{{ o.order_id }}</strong>
+                {% if not o.is_active %}
+                  <div><span class="badge badge-inactive" style="margin-top:0.2rem;">Passive</span></div>
+                {% endif %}
                 <div style="font-size:0.78rem;color:var(--muted);">{{ o.order_date.strftime('%Y-%m-%d %H:%M') }}</div>
               </td>
               <td>
@@ -50,9 +53,15 @@
                 </form>
               </td>
               <td>
-                <form method="post" action="/admin/orders/{{ o.order_id }}/delete" data-confirm="Delete order #{{ o.order_id }}?" style="margin:0;">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
+                {% if o.is_active %}
+                  <form method="post" action="/admin/orders/{{ o.order_id }}/delete" data-confirm="Archive order #{{ o.order_id }} as passive? It will be hidden from customer &amp; manager views while preserving database records." style="margin:0;">
+                    <button type="submit" class="btn btn-danger btn-sm">Deactivate</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="/admin/orders/{{ o.order_id }}/restore" style="margin:0;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                  </form>
+                {% endif %}
               </td>
             </tr>
           {% else %}

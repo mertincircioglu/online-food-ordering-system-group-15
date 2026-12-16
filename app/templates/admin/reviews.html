@@ -18,12 +18,12 @@
             <th>Restaurant</th>
             <th>Customer</th>
             <th>Rating &amp; Comment</th>
-            <th>Delete</th>
+            <th>Archive</th>
           </tr>
         </thead>
         <tbody>
           {% for rev in reviews %}
-            <tr>
+            <tr class="{% if not rev.is_active %}row-passive{% endif %}">
               <td>#{{ rev.restaurant_review_id }}</td>
               <td>#{{ rev.order_id }}</td>
               <td><strong>{{ rev.restaurant_name }}</strong></td>
@@ -32,13 +32,26 @@
                 <div style="font-size:0.78rem;color:var(--muted);">{{ rev.customer_email }}</div>
               </td>
               <td>
-                <span class="badge badge-manager">{{ icon('star', 13) }} {{ rev.rating }} / 5</span>
+                <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                  <span class="badge badge-manager">{{ icon('star', 13) }} {{ rev.rating }} / 5</span>
+                  {% if rev.is_active %}
+                    <span class="badge badge-active">Active</span>
+                  {% else %}
+                    <span class="badge badge-inactive">Passive</span>
+                  {% endif %}
+                </div>
                 <div style="font-size:0.86rem;margin-top:0.25rem;">{{ rev.comment or '—' }}</div>
               </td>
               <td>
-                <form method="post" action="/admin/reviews/{{ rev.restaurant_review_id }}/delete" data-confirm="Remove review #{{ rev.restaurant_review_id }}?" style="margin:0;">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
+                {% if rev.is_active %}
+                  <form method="post" action="/admin/reviews/{{ rev.restaurant_review_id }}/delete" data-confirm="Archive review #{{ rev.restaurant_review_id }} as passive? It will be hidden from public view while preserved in the database." style="margin:0;">
+                    <button type="submit" class="btn btn-danger btn-sm">Deactivate</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="/admin/reviews/{{ rev.restaurant_review_id }}/restore" style="margin:0;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Restore</button>
+                  </form>
+                {% endif %}
               </td>
             </tr>
           {% else %}
