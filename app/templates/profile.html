@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}My Profile — BiteFlow{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+{% endblock %}
 {% block content %}
 <div class="section-header">
   <div>
@@ -98,17 +101,33 @@
           <details style="margin-top:0.55rem;">
             <summary>Edit Address</summary>
             <form method="post" action="/profile/addresses/{{ a.address_id }}/update" style="margin-top:0.6rem;">
-              <div class="form-row">
-                <div class="form-group"><label>Title</label><input name="address_title" value="{{ a.address_title or '' }}" class="form-control" /></div>
-                <div class="form-group"><label>Province</label><input name="province" value="{{ a.province }}" class="form-control" required /></div>
-              </div>
-              <div class="form-row">
-                <div class="form-group"><label>District</label><input name="district" value="{{ a.district }}" class="form-control" required /></div>
-                <div class="form-group"><label>Subdistrict</label><input name="subdistrict" value="{{ a.subdistrict }}" class="form-control" required /></div>
-              </div>
-              <div class="form-row">
-                <div class="form-group"><label>Neighborhood</label><input name="neighborhood" value="{{ a.neighborhood }}" class="form-control" required /></div>
-                <div class="form-group"><label>Street</label><input name="street" value="{{ a.street }}" class="form-control" required /></div>
+              <div class="address-picker-box" data-address-picker data-init-lat="{{ a.latitude }}" data-init-lon="{{ a.longitude }}">
+                <input type="hidden" name="latitude" value="{{ a.latitude }}" />
+                <input type="hidden" name="longitude" value="{{ a.longitude }}" />
+                <div class="address-map-toolbar">
+                  <div class="geo-search-wrap">
+                    <input type="text" class="form-control geo-search-input" placeholder="Search street or neighborhood..." autocomplete="off" />
+                    <div class="ac-menu geo-search-menu" hidden></div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+                </div>
+                <div class="address-map-canvas" aria-label="Edit saved address map"></div>
+                <div class="address-map-footer">
+                  <span class="geo-status-note">Drag pin or pick province/district below.</span>
+                  <span class="geo-coord-pill">{{ a.latitude }}, {{ a.longitude }}</span>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label>Title</label><input name="address_title" value="{{ a.address_title or '' }}" class="form-control" /></div>
+                  <div class="form-group"><label>Province</label><input name="province" value="{{ a.province }}" class="form-control" autocomplete="off" required /></div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label>District</label><input name="district" value="{{ a.district }}" class="form-control" autocomplete="off" required /></div>
+                  <div class="form-group"><label>Subdistrict</label><input name="subdistrict" value="{{ a.subdistrict }}" class="form-control" required /></div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label>Neighborhood</label><input name="neighborhood" value="{{ a.neighborhood }}" class="form-control" required /></div>
+                  <div class="form-group"><label>Street</label><input name="street" value="{{ a.street }}" class="form-control" required /></div>
+                </div>
               </div>
               <div class="form-row">
                 <div class="form-group"><label>Building No</label><input name="building_no" value="{{ a.building_no or '' }}" class="form-control" /></div>
@@ -126,17 +145,33 @@
       <details style="margin-top:0.85rem;">
         <summary>+ Add New Delivery Address</summary>
         <form method="post" action="/profile/addresses/create" style="margin-top:0.75rem;">
-          <div class="form-row">
-            <div class="form-group"><label>Title (Optional)</label><input name="address_title" class="form-control" placeholder="e.g. Dorm / Office" /></div>
-            <div class="form-group"><label>Province</label><input name="province" class="form-control" value="Ankara" required /></div>
-          </div>
-          <div class="form-row">
-            <div class="form-group"><label>District</label><input name="district" class="form-control" required /></div>
-            <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" required /></div>
-          </div>
-          <div class="form-row">
-            <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" required /></div>
-            <div class="form-group"><label>Street</label><input name="street" class="form-control" required /></div>
+          <div class="address-picker-box" data-address-picker data-init-lat="39.900000" data-init-lon="32.850000">
+            <input type="hidden" name="latitude" value="39.900000" />
+            <input type="hidden" name="longitude" value="32.850000" />
+            <div class="address-map-toolbar">
+              <div class="geo-search-wrap">
+                <input type="text" class="form-control geo-search-input" placeholder="Search street, avenue, or neighborhood across Turkey..." autocomplete="off" />
+                <div class="ac-menu geo-search-menu" hidden></div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+            </div>
+            <div class="address-map-canvas" aria-label="New delivery address map"></div>
+            <div class="address-map-footer">
+              <span class="geo-status-note">Pick from 81 provinces or drop a pin on the map.</span>
+              <span class="geo-coord-pill">39.900000, 32.850000</span>
+            </div>
+            <div class="form-row">
+              <div class="form-group"><label>Title (Optional)</label><input name="address_title" class="form-control" placeholder="e.g. Dorm / Office" /></div>
+              <div class="form-group"><label>Province</label><input name="province" class="form-control" value="Ankara" autocomplete="off" required /></div>
+            </div>
+            <div class="form-row">
+              <div class="form-group"><label>District</label><input name="district" class="form-control" autocomplete="off" required /></div>
+              <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" required /></div>
+            </div>
+            <div class="form-row">
+              <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" required /></div>
+              <div class="form-group"><label>Street</label><input name="street" class="form-control" required /></div>
+            </div>
           </div>
           <div class="form-row">
             <div class="form-group"><label>Building No</label><input name="building_no" class="form-control" /></div>
@@ -181,4 +216,8 @@
   </div>
 </div>
 {% endif %}
+{% endblock %}
+{% block extra_scripts %}
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/js/address-picker.js?v=1"></script>
 {% endblock %}

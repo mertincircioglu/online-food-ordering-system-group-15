@@ -1,5 +1,6 @@
 import io
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -7,12 +8,13 @@ import re
 import secrets
 import threading
 import time
+import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -59,10 +61,11 @@ _SENSITIVE_SQL_PATHS = {"/login", "/register", "/profile/password"}
 
 _CSP_HEADER = (
     "default-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "script-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; "
     "base-uri 'self'; "
     "form-action 'self'; "
     "frame-ancestors 'none'; "
@@ -135,7 +138,7 @@ async def sql_logging_and_security_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Permissions-Policy"] = "geolocation=(self), microphone=(), camera=()"
     response.headers["Content-Security-Policy"] = _CSP_HEADER
     if COOKIE_SECURE:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -569,8 +572,200 @@ def estimate_delivery_minutes(lat1, lon1, lat2, lon2, delivery_type: str) -> int
 
 
 # ---------------------------------------------------------------------------
-# Health Check
+# Health Check & Geocoding Proxy (Nominatim OSM, Cached & Rate-Limited)
 # ---------------------------------------------------------------------------
+_geo_cache: dict[str, tuple[float, object]] = {}
+_geo_cache_lock = threading.Lock()
+_GEO_CACHE_TTL_SECONDS = 3600
+_GEO_CACHE_MAX_ENTRIES = 500
+_GEO_RATE_WINDOW = 60
+_GEO_RATE_LIMIT = 30
+_NOMINATIM_HEADERS = {
+    "User-Agent": "BiteFlow-CMPE341/1.0 (+https://biteflow.online)",
+    "Accept-Language": "tr,en",
+}
+
+
+def _geo_cache_get(key: str):
+    now = time.time()
+    with _geo_cache_lock:
+        entry = _geo_cache.get(key)
+        if not entry:
+            return None
+        ts, payload = entry
+        if now - ts > _GEO_CACHE_TTL_SECONDS:
+            _geo_cache.pop(key, None)
+            return None
+        return payload
+
+
+def _geo_cache_set(key: str, payload) -> None:
+    now = time.time()
+    with _geo_cache_lock:
+        expired = [k for k, (ts, _) in list(_geo_cache.items()) if now - ts > _GEO_CACHE_TTL_SECONDS]
+        for k in expired:
+            _geo_cache.pop(k, None)
+        while len(_geo_cache) >= _GEO_CACHE_MAX_ENTRIES:
+            oldest = next(iter(_geo_cache))
+            _geo_cache.pop(oldest, None)
+        _geo_cache[key] = (now, payload)
+
+
+def _strip_tr_province_suffix(value: str) -> str:
+    text = (value or "").strip()
+    for suffix in (" Province", " İli", " Ili"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+    return text
+
+
+def _normalize_nominatim_address(item: dict) -> dict:
+    addr = item.get("address") or {}
+    province = _strip_tr_province_suffix(
+        addr.get("province") or addr.get("state") or addr.get("city") or ""
+    )
+    district = (
+        addr.get("town")
+        or addr.get("county")
+        or addr.get("city_district")
+        or addr.get("district")
+        or ""
+    ).strip()
+    subdistrict = (
+        addr.get("suburb")
+        or addr.get("borough")
+        or addr.get("quarter")
+        or addr.get("district")
+        or ""
+    ).strip()
+    neighborhood = (
+        addr.get("neighbourhood")
+        or addr.get("quarter")
+        or addr.get("village")
+        or addr.get("suburb")
+        or ""
+    ).strip()
+    street = (
+        addr.get("road")
+        or addr.get("pedestrian")
+        or addr.get("residential")
+        or addr.get("footway")
+        or ""
+    ).strip()
+    house_no = (addr.get("house_number") or "").strip()
+    if street and house_no:
+        street = f"{street} No:{house_no}"
+    return {
+        "display_name": (item.get("display_name") or "").strip(),
+        "province": province,
+        "district": district,
+        "subdistrict": subdistrict,
+        "neighborhood": neighborhood,
+        "street": street,
+        "lat": str(item.get("lat") or ""),
+        "lon": str(item.get("lon") or ""),
+    }
+
+
+def _fetch_nominatim_json(url: str):
+    req = urllib.request.Request(url, headers=_NOMINATIM_HEADERS)
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+@app.get("/api/geo/search")
+def geo_search(request: Request, q: str = "", province: str = "", district: str = ""):
+    q_clean = q.strip()
+    if len(q_clean) < 2:
+        return JSONResponse([])
+    ip = _client_ip(request)
+    bucket = f"geo:{ip}"
+    if _is_rate_limited(bucket, _GEO_RATE_WINDOW, _GEO_RATE_LIMIT):
+        return JSONResponse({"error": "rate_limited"}, status_code=429)
+    _record_rate_hit(bucket, _GEO_RATE_WINDOW)
+
+    parts = [q_clean]
+    if district.strip():
+        parts.append(district.strip())
+    if province.strip():
+        parts.append(province.strip())
+    full_q = ", ".join(parts)
+    cache_key = f"search:{full_q.lower()}"
+    cached = _geo_cache_get(cache_key)
+    if cached is not None:
+        return JSONResponse(cached)
+
+    qs = urlencode(
+        {
+            "q": full_q,
+            "countrycodes": "tr",
+            "addressdetails": 1,
+            "limit": 6,
+            "format": "jsonv2",
+        }
+    )
+    url = f"https://nominatim.openstreetmap.org/search?{qs}"
+    try:
+        raw_items = _fetch_nominatim_json(url)
+        results = [_normalize_nominatim_address(item) for item in (raw_items if isinstance(raw_items, list) else [])]
+        _geo_cache_set(cache_key, results)
+        return JSONResponse(results)
+    except Exception as exc:
+        logger.warning("Nominatim search failed: %s", exc)
+        return JSONResponse([])
+
+
+@app.get("/api/geo/reverse")
+def geo_reverse(request: Request, lat: str = "", lon: str = ""):
+    lat_val = safe_decimal(lat)
+    lon_val = safe_decimal(lon)
+    if (
+        lat_val is None
+        or lon_val is None
+        or lat_val < Decimal("-90")
+        or lat_val > Decimal("90")
+        or lon_val < Decimal("-180")
+        or lon_val > Decimal("180")
+    ):
+        return JSONResponse({"error": "invalid_coordinates"}, status_code=400)
+
+    ip = _client_ip(request)
+    bucket = f"geo:{ip}"
+    if _is_rate_limited(bucket, _GEO_RATE_WINDOW, _GEO_RATE_LIMIT):
+        return JSONResponse({"error": "rate_limited"}, status_code=429)
+    _record_rate_hit(bucket, _GEO_RATE_WINDOW)
+
+    lat_str = f"{lat_val:.6f}"
+    lon_str = f"{lon_val:.6f}"
+    cache_key = f"rev:{lat_val:.5f},{lon_val:.5f}"
+    cached = _geo_cache_get(cache_key)
+    if cached is not None:
+        return JSONResponse(cached)
+
+    qs = urlencode(
+        {
+            "format": "jsonv2",
+            "lat": lat_str,
+            "lon": lon_str,
+            "addressdetails": 1,
+            "zoom": 18,
+        }
+    )
+    url = f"https://nominatim.openstreetmap.org/reverse?{qs}"
+    try:
+        item = _fetch_nominatim_json(url)
+        if not isinstance(item, dict) or item.get("error"):
+            return JSONResponse({"lat": lat_str, "lon": lon_str, "error": "lookup_unavailable"})
+        norm = _normalize_nominatim_address(item)
+        norm["lat"] = lat_str
+        norm["lon"] = lon_str
+        _geo_cache_set(cache_key, norm)
+        return JSONResponse(norm)
+    except Exception as exc:
+        logger.warning("Nominatim reverse failed: %s", exc)
+        return JSONResponse({"lat": lat_str, "lon": lon_str, "error": "lookup_unavailable"})
+
+
 @app.get("/health")
 def health():
     row = fetch_one("SELECT 1 AS ok")
@@ -701,7 +896,7 @@ def register_page(request: Request):
                         "VALUES ($1, $2, $3, $4, $5, $6) RETURNING member_id;\n"
                         "INSERT INTO customer (member_id, gender) VALUES ($1, $2) RETURNING customer_id;\n"
                         "INSERT INTO address (address_title, province, district, subdistrict, neighborhood, street, latitude, longitude)\n"
-                        "VALUES ('Home', $1, $2, $3, $4, $5, 39.900000, 32.850000) RETURNING address_id;\n"
+                        "VALUES ('Home', $1, $2, $3, $4, $5, $6, $7) RETURNING address_id;\n"
                         "INSERT INTO customer_address (customer_id, address_id) VALUES ($1, $2); -- Executed on POST /register"
                     ),
                     "params": "",
@@ -728,6 +923,8 @@ def register_submit(
     subdistrict: str = Form(...),
     neighborhood: str = Form(...),
     street: str = Form(...),
+    latitude: str = Form("39.900000"),
+    longitude: str = Form("32.850000"),
 ):
     ip = _client_ip(request)
     reg_bucket = f"register:ip:{ip}"
@@ -761,6 +958,19 @@ def register_submit(
         flash(request, "Password must be between 6 and 72 bytes long.", "error")
         return RedirectResponse("/register", status_code=303)
 
+    lat_val = safe_decimal(latitude)
+    lon_val = safe_decimal(longitude)
+    if (
+        lat_val is None
+        or lon_val is None
+        or lat_val < Decimal("-90")
+        or lat_val > Decimal("90")
+        or lon_val < Decimal("-180")
+        or lon_val > Decimal("180")
+    ):
+        flash(request, "Latitude must be between -90 and 90 and longitude between -180 and 180.", "error")
+        return RedirectResponse("/register", status_code=303)
+
     pw_hash = hash_password(password)
     try:
         with get_db() as conn:
@@ -791,10 +1001,10 @@ def register_submit(
                 cur.execute(
                     """
                     INSERT INTO address (address_title, province, district, subdistrict, neighborhood, street, latitude, longitude)
-                    VALUES ('Home', %s, %s, %s, %s, %s, 39.900000, 32.850000)
+                    VALUES ('Home', %s, %s, %s, %s, %s, %s, %s)
                     RETURNING address_id
                     """,
-                    (prov, dist, sub, neigh, st),
+                    (prov, dist, sub, neigh, st, lat_val, lon_val),
                 )
                 address_id = cur.fetchone()["address_id"]
 
@@ -1826,6 +2036,8 @@ def customer_address_update(
     street: str = Form(...),
     floor: str = Form(""),
     building_no: str = Form(""),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
     details: str = Form(""),
 ):
     user, blocked = require_customer(request)
@@ -1835,6 +2047,19 @@ def customer_address_update(
     prov, dist, sub, neigh, st = province.strip(), district.strip(), subdistrict.strip(), neighborhood.strip(), street.strip()
     if not all([prov, dist, sub, neigh, st]):
         flash(request, "Province, district, subdistrict, neighborhood, and street cannot be empty.", "error")
+        return RedirectResponse("/profile", status_code=303)
+
+    lat_val = safe_decimal(latitude) if latitude.strip() else None
+    lon_val = safe_decimal(longitude) if longitude.strip() else None
+    if (latitude.strip() or longitude.strip()) and (
+        lat_val is None
+        or lon_val is None
+        or lat_val < Decimal("-90")
+        or lat_val > Decimal("90")
+        or lon_val < Decimal("-180")
+        or lon_val > Decimal("180")
+    ):
+        flash(request, "Latitude must be between -90 and 90 and longitude between -180 and 180.", "error")
         return RedirectResponse("/profile", status_code=303)
 
     owns = fetch_one(
@@ -1865,7 +2090,7 @@ def customer_address_update(
                         address_title, province, district, subdistrict, neighborhood,
                         street, floor, building_no, latitude, longitude, details
                     )
-                    SELECT %s, %s, %s, %s, %s, %s, %s, %s, latitude, longitude, %s
+                    SELECT %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, latitude), COALESCE(%s, longitude), %s
                     FROM address WHERE address_id = %s
                     RETURNING address_id
                     """,
@@ -1878,6 +2103,8 @@ def customer_address_update(
                         st,
                         floor.strip() or None,
                         building_no.strip() or None,
+                        lat_val,
+                        lon_val,
                         details.strip() or None,
                         address_id,
                     ),
@@ -1896,7 +2123,9 @@ def customer_address_update(
             """
             UPDATE address
             SET address_title = %s, province = %s, district = %s, subdistrict = %s,
-                neighborhood = %s, street = %s, floor = %s, building_no = %s, details = %s
+                neighborhood = %s, street = %s, floor = %s, building_no = %s,
+                latitude = COALESCE(%s, latitude), longitude = COALESCE(%s, longitude),
+                details = %s
             WHERE address_id = %s
             """,
             (
@@ -1908,6 +2137,8 @@ def customer_address_update(
                 st,
                 floor.strip() or None,
                 building_no.strip() or None,
+                lat_val,
+                lon_val,
                 details.strip() or None,
                 address_id,
             ),
@@ -2733,11 +2964,23 @@ async def admin_restaurant_create(request: Request):
     subdistrict = str(form.get("subdistrict", "")).strip()
     neighborhood = str(form.get("neighborhood", "")).strip()
     street = str(form.get("street", "")).strip()
+    lat_val = safe_decimal(form.get("latitude", "39.900000"))
+    lon_val = safe_decimal(form.get("longitude", "32.850000"))
     cuisines = [c.strip() for c in str(form.get("cuisines", "Turkish")).split(",") if c.strip()]
     selected_dt = [dt for dt in form.getlist("delivery_types") if dt in DELIVERY_TYPES] or ["Platform_carrier"]
 
     if not name or not all([province, district, subdistrict, neighborhood, street]):
         flash(request, "Restaurant name and all address fields are required.", "error")
+        return RedirectResponse("/admin/restaurants", status_code=303)
+    if (
+        lat_val is None
+        or lon_val is None
+        or lat_val < Decimal("-90")
+        or lat_val > Decimal("90")
+        or lon_val < Decimal("-180")
+        or lon_val > Decimal("180")
+    ):
+        flash(request, "Latitude must be between -90 and 90 and longitude between -180 and 180.", "error")
         return RedirectResponse("/admin/restaurants", status_code=303)
     if not is_valid_phone(phone_number):
         flash(request, "Phone number must contain digits only (10 to 15 digits).", "error")
@@ -2754,10 +2997,10 @@ async def admin_restaurant_create(request: Request):
             cur.execute(
                 """
                 INSERT INTO address (address_title, province, district, subdistrict, neighborhood, street, latitude, longitude)
-                VALUES (%s, %s, %s, %s, %s, %s, 39.900000, 32.850000)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING address_id
                 """,
-                (name, province, district, subdistrict, neighborhood, street),
+                (name, province, district, subdistrict, neighborhood, street, lat_val, lon_val),
             )
             addr_id = cur.fetchone()["address_id"]
 

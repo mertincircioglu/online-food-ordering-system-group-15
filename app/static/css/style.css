@@ -1750,3 +1750,120 @@ html[data-theme="dark"] .order-stepper.is-complete .order-step.done {
     animation: none !important;
   }
 }
+
+/* ================= Interactive Map & Address Autocomplete ================= */
+.address-picker-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem;
+  background: var(--surface-soft, rgba(148, 163, 184, 0.05));
+  margin-bottom: 1rem;
+}
+
+.address-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+  margin-bottom: 0.65rem;
+}
+
+.geo-search-wrap {
+  position: relative;
+  flex: 1 1 240px;
+}
+
+.address-map-canvas {
+  width: 100%;
+  height: 260px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: #e5e7eb;
+  margin-bottom: 0.45rem;
+  z-index: 1;
+}
+
+.address-map-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.geo-coord-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink-soft);
+}
+
+.ac-wrap {
+  position: relative;
+}
+
+.ac-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  z-index: 1200;
+}
+
+.ac-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.86rem;
+  cursor: pointer;
+  color: var(--ink);
+  border-bottom: 1px solid var(--border);
+}
+
+.ac-item:last-child {
+  border-bottom: none;
+}
+
+.ac-item:hover,
+.ac-item.active {
+  background: rgba(234, 88, 12, 0.12);
+}
+
+.ac-item mark {
+  background: rgba(234, 88, 12, 0.24);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+}
+
+.ac-meta {
+  font-size: 0.74rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ac-empty {
+  padding: 0.55rem 0.75rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .address-map-canvas .leaflet-tile-pane {
+  filter: brightness(0.84) invert(1) contrast(0.92) hue-rotate(200deg) saturate(0.75);
+}

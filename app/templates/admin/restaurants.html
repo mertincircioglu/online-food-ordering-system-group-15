@@ -1,5 +1,8 @@
 {% extends "admin/base_admin.html" %}
 {% block title %}Manage Restaurants — BiteFlow Admin{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+{% endblock %}
 {% block admin_content %}
 <div class="section-header">
   <h1>Manage Restaurants</h1>
@@ -15,12 +18,28 @@
         <div class="form-group"><label>Email</label><input name="email" type="email" pattern="[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}" title="Enter a valid email address" class="form-control" placeholder="info@restaurant.com" required /></div>
         <div class="form-group"><label>Min. Order (TL)</label><input name="min_order_amount" type="number" step="0.01" min="0" value="150.00" class="form-control" required /></div>
       </div>
-      <div class="form-row">
-        <div class="form-group"><label>Province</label><input name="province" class="form-control" value="Ankara" required /></div>
-        <div class="form-group"><label>District</label><input name="district" class="form-control" placeholder="Cankaya" required /></div>
-        <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" placeholder="Yildiz" required /></div>
-        <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" placeholder="Hilal" required /></div>
-        <div class="form-group"><label>Street</label><input name="street" class="form-control" placeholder="Main St No:10" required /></div>
+      <div class="address-picker-box" data-address-picker data-init-lat="39.900000" data-init-lon="32.850000">
+        <input type="hidden" name="latitude" value="39.900000" />
+        <input type="hidden" name="longitude" value="32.850000" />
+        <div class="address-map-toolbar">
+          <div class="geo-search-wrap">
+            <input type="text" class="form-control geo-search-input" placeholder="Search street, avenue, or neighborhood across Turkey..." autocomplete="off" />
+            <div class="ac-menu geo-search-menu" hidden></div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm geo-locate-btn">Use My Location</button>
+        </div>
+        <div class="address-map-canvas" aria-label="Restaurant location map"></div>
+        <div class="address-map-footer">
+          <span class="geo-status-note">Select province (81), district, or pin exact kitchen coordinates for delivery ETA.</span>
+          <span class="geo-coord-pill">39.900000, 32.850000</span>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Province</label><input name="province" class="form-control" value="Ankara" autocomplete="off" required /></div>
+          <div class="form-group"><label>District</label><input name="district" class="form-control" placeholder="Cankaya" autocomplete="off" required /></div>
+          <div class="form-group"><label>Subdistrict</label><input name="subdistrict" class="form-control" placeholder="Yildiz" required /></div>
+          <div class="form-group"><label>Neighborhood</label><input name="neighborhood" class="form-control" placeholder="Hilal" required /></div>
+          <div class="form-group"><label>Street</label><input name="street" class="form-control" placeholder="Main St No:10" required /></div>
+        </div>
       </div>
       <div class="form-row">
         <div class="form-group"><label>Cuisines (comma-separated)</label><input name="cuisines" class="form-control" placeholder="Mediterranean, Seafood" required /></div>
@@ -142,4 +161,8 @@
     </div>
   </div>
 </div>
+{% endblock %}
+{% block extra_scripts %}
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script src="/static/js/address-picker.js?v=1"></script>
 {% endblock %}
