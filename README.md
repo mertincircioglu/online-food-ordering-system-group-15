@@ -66,6 +66,8 @@ Once the local containers are running on your machine, the app is available on p
 
 ## Test Accounts (Roles & Credentials)
 
+> Demo credentials are intentionally hidden from the public `/login` screen and kept here for reviewers and local testing.
+
 All passwords are stored securely using **bcrypt** (cost factor 12). Sign in using the **Email** as username:
 
 | Role | Email (Username) | Password | Permissions |

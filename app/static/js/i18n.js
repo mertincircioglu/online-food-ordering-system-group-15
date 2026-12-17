@@ -224,6 +224,14 @@
 
     // Login & Register & Forbidden
     'Fresh meals from Ankara’s best kitchens.': 'Türkiye’nin en iyi mutfaklarından taze lezzetler.',
+    'Role-Based Portals': 'Rol Tabanlı Portallar',
+    'Customer': 'Müşteri',
+    'Explore kitchens, pin addresses on the map, track orders & review meals': 'Mutfakları keşfet, haritadan adres seç, siparişleri takip et ve yorum yap',
+    'Restaurant Manager': 'Restoran Yöneticisi',
+    'Manage menu products, discounts, working hours & incoming orders': 'Menü ürünlerini, indirimleri, çalışma saatlerini ve gelen siparişleri yönet',
+    'Administrator': 'Sistem Yöneticisi',
+    'System-wide management, review moderation & live SQL analytics': 'Sistem geneli yönetim, yorum moderasyonu ve canlı SQL analizleri',
+    'you@example.com': 'ornek@eposta.com',
     'Welcome back': 'Tekrar hoş geldiniz',
     'Sign in with your Member email and password.': 'Üye e-postanız ve şifrenizle giriş yapın.',
     'Email (Username)': 'E-posta (Kullanıcı Adı)',
